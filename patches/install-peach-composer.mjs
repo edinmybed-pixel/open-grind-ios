@@ -1,7 +1,6 @@
 // Peach composer overlay for Open Grind (Svelte 5 + Tauri).
 // Usage: VITE_PEACH_ENDPOINT=https://YOUR_HOST/api/peach-ai-reply node patches/install-peach-composer.mjs /path/to/open-grind
-// Set VITE_PEACH_ENDPOINT again at build time. GEN instruction is configured
-// privately through VITE_PEACH_GEN_INSTRUCTION at build time.
+// Endpoint defaults to the existing Peach service; GEN instructions and device token are entered in-app, never compiled into the app.
 // No token or conversation data is written by this installer.
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +8,7 @@ const root = path.resolve(process.argv[2] || ".");
 const dir = path.join(root, "src/routes/(protected)/chat/[conversationId]/message-composer");
 const composer = path.join(dir, "MessageComposer.svelte");
 const conf = path.join(root, "src-tauri/tauri.conf.json");
-const endpoint = new URL(process.env.VITE_PEACH_ENDPOINT || "");
+const endpoint = new URL(process.env.VITE_PEACH_ENDPOINT || "https://peach-shadow-updates.vercel.app/api/peach-ai-reply");
 if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || endpoint.pathname !== "/api/peach-ai-reply") throw new Error("Configure a valid HTTPS Peach endpoint.");
 const original = fs.readFileSync(composer, "utf8");
 const buttonPath = path.join(dir, "PeachComposerButton.svelte");
@@ -23,6 +22,8 @@ const client = `
 import type { ConversationState } from "../conversation-state.svelte";
 export type Mode = "normal" | "gen" | "whore";
 let sessionToken = "";
+let genInstruction = "";
+export function setGenInstruction(value: string) { genInstruction = value.trim().slice(0, 1200); }
 export function setToken(value: string) { sessionToken = value.trim(); }
 export function hasToken() { return Boolean(sessionToken); }
 export function readThread(state: ConversationState) {
@@ -31,22 +32,22 @@ export function readThread(state: ConversationState) {
       const text = m.type === "Text" && m.body && typeof m.body === "object" && "text" in m.body && typeof m.body.text === "string" ? m.body.text : "";
       return { direction: m.senderId === state.ourProfileId ? "outgoing" : "incoming",
         message_id: m.messageId, text: text.slice(0, 700),
-        media_present: ["Image","ExpiringImage","Video","Audio","Album","ExpiringAlbum"].includes(m.type) };
+        media_present: ["Image","ExpiringImage","Video","NonExpiringVideo","PrivateVideo","Audio","Album","ExpiringAlbum","ExpiringAlbumV2","Gaymoji","Giphy"].includes(m.type) };
     });
 }
 export function snapshot(state: ConversationState) {
   return JSON.stringify([state.conversationId, state.profile?.profileId, state.loading, state.messages.map(m => [m.messageId, m.status, m.unsent, m.timestamp]), readThread(state)]);
 }
 export async function requestReply(state: ConversationState, mode: Mode, signal: AbortSignal) {
-  const endpoint = new URL(import.meta.env.VITE_PEACH_ENDPOINT || "");
+  const endpoint = new URL(${JSON.stringify(endpoint.href)});
   if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || endpoint.pathname !== "/api/peach-ai-reply") throw new Error("Peach endpoint is not configured.");
   if (!sessionToken) throw new Error("Connect a Peach device token first.");
   if (state.loading || !state.profile) throw new Error("Wait for this conversation to load.");
   const messages = readThread(state);
   if (!messages.length) throw new Error("No loaded messages.");
   if (messages.at(-1)?.media_present || !messages.at(-1)?.text) throw new Error("The latest message is not supported text.");
-  const instruction = mode === "gen" ? (import.meta.env.VITE_PEACH_GEN_INSTRUCTION || "").trim() : "";
-  if (mode === "gen" && !instruction) throw new Error("GEN mode needs private build configuration.");
+  const instruction = mode === "gen" ? genInstruction : "";
+  if (mode === "gen" && !instruction) throw new Error("Enter your GEN instructions in Peach setup.");
   const response = await fetch(endpoint.href, {
     method: "POST", signal, redirect: "error", credentials: "omit", cache: "no-store",
     headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json", "X-Peach-Client": "open-grind" },
@@ -65,7 +66,7 @@ const button = `<script lang="ts">
   import { onDestroy } from "svelte";
   import { holdsFieldFocus } from "#lib/components/shared/holds-field-focus";
   import { getConversationState } from "../conversation-state.svelte";
-  import { hasToken, setToken, snapshot, requestReply, type Mode } from "./peach-reply";
+  import { hasToken, setToken, setGenInstruction, snapshot, requestReply, type Mode } from "./peach-reply";
   let { disabled, empty, draft, onDraft }: { disabled: boolean; empty: boolean; draft: string; onDraft: (text: string) => void } = $props();
   const getState = getConversationState();
   let mode: Mode = $state("normal");
@@ -75,13 +76,14 @@ const button = `<script lang="ts">
   let busy = $state(false);
   let setup = $state(false);
   let token = $state("");
+  let genText = $state("");
   let message = $state("");
   let pending: AbortController | null = null;
   onDestroy(() => pending?.abort());
   function choose(next: Mode) { pending?.abort(); mode = mode === next ? "normal" : next; message = ""; }
   async function generate() {
     if (disabled || busy) return;
-    if (!hasToken()) { setup = true; return; }
+    if (!hasToken() || (mode === "gen" && !genText.trim())) { setup = true; return; }
     const state = getState();
     const anchor = snapshot(state);
     const oldDraft = draft;
@@ -129,7 +131,8 @@ const button = `<script lang="ts">
   <div class="absolute bottom-full right-0 z-30 max-w-full rounded-lg bg-popover p-3 shadow-lg">
     <p>Peach sends the last 30 loaded messages to your configured AI service only when you tap the icon. No photos or media URLs are sent.</p>
     <label>Peach device token <input type="password" autocomplete="off" bind:value={token} class="w-full rounded bg-input p-2" /></label>
-    <button type="button" onclick={()=>{setToken(token);token="";setup=false;}}>Connect for this session</button>
+    <label>GEN instructions (optional) <textarea bind:value={genText} class="w-full rounded bg-input p-2"></textarea></label>
+    <button type="button" onclick={()=>{if(token.trim()) setToken(token);setGenInstruction(genText);token="";setup=false;}}>Connect for this session</button>
     <button type="button" onclick={()=>{token="";setup=false;}}>Cancel</button>
   </div>
 {/if}
