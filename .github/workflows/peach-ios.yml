@@ -1,0 +1,94 @@
+name: Import pinned Open Grind and build Peach IPA
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/peach-ios.yml'
+      - 'patches/install-peach-composer.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: peach-ios
+  cancel-in-progress: true
+env:
+  UPSTREAM_REV: 5082ede205d3473f82c5affe3004a879f5dbf146
+  UPSTREAM_URL: https://git.opengrind.org/open-grind/open-grind.git
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch exact uploaded upstream revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" remote add origin "$UPSTREAM_URL"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth=1 origin "$UPSTREAM_REV"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD)" = "$UPSTREAM_REV"
+          git -C "$RUNNER_TEMP/upstream" submodule update --init --recursive --depth=1
+          node patches/install-peach-composer.mjs "$RUNNER_TEMP/upstream"
+          mkdir -p open-grind
+          rsync -a --delete --exclude='.git' "$RUNNER_TEMP/upstream/" open-grind/
+          printf '%s\n' "$UPSTREAM_REV" > open-grind/PEACH-UPSTREAM-REVISION
+      - name: Commit integrated source without force
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- open-grind
+          if ! git diff --cached --quiet; then
+            git commit -m "Import pinned Open Grind source with Peach integration"
+            git push origin HEAD:main
+          fi
+  ipa:
+    needs: import
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - name: Prepare independent upstream build checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/open-grind"
+          git -C "$RUNNER_TEMP/open-grind" remote add origin "$UPSTREAM_URL"
+          git -C "$RUNNER_TEMP/open-grind" fetch --depth=1 origin "$UPSTREAM_REV"
+          git -C "$RUNNER_TEMP/open-grind" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/open-grind" rev-parse HEAD)" = "$UPSTREAM_REV"
+          git -C "$RUNNER_TEMP/open-grind" submodule update --init --recursive --depth=1
+          node patches/install-peach-composer.mjs "$RUNNER_TEMP/open-grind"
+          git -C "$RUNNER_TEMP/open-grind" add .
+          git -C "$RUNNER_TEMP/open-grind" -c user.name=Peach -c user.email=peach@example.invalid commit -m "Integrate Peach composer"
+      - name: Select exact upstream Xcode and SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app in /Applications/Xcode*.app; do
+            if DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version | grep -Fxq 'Build version 27A266a'; then
+              sudo xcode-select -s "$app/Contents/Developer"
+              break
+            fi
+          done
+          xcodebuild -version | grep -Fx 'Build version 27A266a'
+          test "$(xcrun --sdk iphoneos --show-sdk-build-version)" = 24A430
+      - name: Build sideload IPA
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/open-grind"
+          nix run .#build-ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Open-Grind-Peach-IPA
+          path: ${{ runner.temp }}/open-grind/src-tauri/target/release/artifacts/*.ipa
+          if-no-files-found: error
