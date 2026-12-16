@@ -1,6 +1,6 @@
 workflows:
   ios-sideload:
-    name: Open Grind sideload IPA
+    name: Open Peach sideload IPA
     # Free personal tier: Mac mini M2, 500 min/month, 120 min max per build.
     instance_type: mac_mini_m2
     max_build_duration: 120
@@ -142,6 +142,32 @@ workflows:
           git add -A
           git -c user.name=ci -c user.email=ci@localhost commit -m "ci: integrate Peach composer and bump app version"
 
+      - name: Compile the Open Peach iOS app icon
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/open-grind"
+          catalog="$(mktemp -d)"
+          trap 'rm -rf "$catalog"' EXIT
+          xcrun actool "$PWD/contrib/logo/AppIcon.icon" --compile "$catalog" \
+            --output-format human-readable-text --errors --warnings \
+            --output-partial-info-plist "$catalog/Info.plist" \
+            --app-icon AppIcon --include-all-app-icons --platform iphoneos \
+            --target-device iphone --minimum-deployment-target 16.4
+          test -s "$catalog/Assets.car"
+          test -s "$catalog/AppIcon60x60@2x.png"
+          cp "$catalog/Assets.car" "$catalog/AppIcon60x60@2x.png" src-tauri/gen/apple/AppIcon/
+          qlmanage -t -s 1024 -o "$catalog" contrib/logo/app-icon.svg >/dev/null 2>&1
+          test -s "$catalog/app-icon.svg.png"
+          for target in src-tauri/icons/32x32.png src-tauri/icons/64x64.png src-tauri/icons/128x128.png src-tauri/icons/128x128@2x.png src-tauri/icons/icon.png src/lib/assets/favicon.png; do
+            if [ -f "$target" ]; then
+              w=$(sips -g pixelWidth "$target" | awk '/pixelWidth/ {print $2}')
+              h=$(sips -g pixelHeight "$target" | awk '/pixelHeight/ {print $2}')
+              sips -z "$h" "$w" "$catalog/app-icon.svg.png" --out "$target" >/dev/null
+            fi
+          done
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -m "ci: compile Open Peach iOS icon"
+
       - name: Build sideload IPA (nix run .#build-ios)
         script: |
           set -euo pipefail
@@ -164,20 +190,25 @@ workflows:
           ipa="${ipas[0]}"
           out="$CM_BUILD_DIR/out"
           mkdir -p "$out"
-          cp "$ipa" "$out/"
+          cp "$ipa" "$out/Open-Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
           check="$(mktemp -d)"
           unzip -q "$ipa" -d "$check"
           app=$(find "$check/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
           exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
           test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "$PEACH_SHORT_VERSION"
           test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$PEACH_BUILD_CODE"
+          test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = "Open Peach"
+          test -s "$app/Assets.car"
           # Fail the build rather than deliver an IPA without the Peach UI.
           grep -R -lF 'peach-composer-trigger' build > "$out/peach-bundle-proof.txt"
           test -s "$out/peach-bundle-proof.txt"
+          grep -R -lF "open-peach-composer-row" build >> "$out/peach-bundle-proof.txt"
+          grep -R -lF "peach.appearance.skin.v1" build >> "$out/peach-bundle-proof.txt"
           echo "Peach composer marker verified in compiled frontend"
 
           {
-            echo "IPA: $(basename "$ipa")"
+            echo "IPA: Open-Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
+            echo "display name: $(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")"
             echo "upstream: $UPSTREAM_SHA"
             echo "size: $(stat -f %z "$ipa") bytes"
             echo "sha256: $(shasum -a 256 "$ipa" | cut -d' ' -f1)"

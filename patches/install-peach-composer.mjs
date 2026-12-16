@@ -283,3 +283,83 @@ for (const [file,edits] of [[clientPath,[["let sessionToken = \"\";\nlet genInst
   fs.writeFileSync(file,source);
 }
 console.log("Peach secure settings installed (native keyring + Settings > Peach).");
+
+
+// Open Peach visual overlay: retain all upstream attachment actions and bundle IDs.
+const brand = "Open Peach";
+const peachSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="1024" height="1024"><rect width="48" height="48" fill="#101116"/><g transform="translate(4 4) scale(.8333)"><g fill="none" stroke="#FFA38E" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 15 C12 9 5 18 7 29 C9 38 16 42 24 42 C34 42 41 34 41 25 C41 16 33 11 23 15Z"/><path d="M23 15 C29 22 29 31 24 36"/><path d="M23 12 Q18 3 10 6 Q13 14 23 12Z"/><path d="M23 12 Q25 6 29 4"/></g><path fill="#FFC629" d="M40 1 Q41 7 47 8 Q41 9 40 15 Q39 9 33 8 Q39 7 40 1Z"/></g></svg>';
+const attachment = path.join(dir, "attachments/ComposerAttachmentsTrigger.svelte");
+let attachmentSource = fs.readFileSync(attachment, "utf8");
+// The source already has PaperclipIcon; relocate the very same button, not its handler.
+if (!attachmentSource.includes("PaperclipIcon")) throw new Error("Unexpected upstream attachment icon");
+attachmentSource = replaceOnce(attachmentSource, "absolute inset-e-8.5 bottom-0", "relative flex shrink-0 items-center justify-center size-11");
+attachmentSource = replaceOnce(attachmentSource, 'class="focus-ring-icon relative ps-(--icon-start) pe-1.5 [--icon-size:--spacing(5.5)] [--icon-start:--spacing(2)]"', 'class="focus-ring-icon relative! size-11! rounded-full! bg-[#007AFF]! p-0! text-white! hover:bg-[#006ce0]!"');
+attachmentSource = replaceOnce(attachmentSource, '<PaperclipIcon {...props} class="size-5.5" />', '<PaperclipIcon {...props} color="#ffffff" class="size-5.5" />');
+fs.writeFileSync(attachment, attachmentSource);
+
+let bar = fs.readFileSync(composer, "utf8");
+const attachmentBlock = /\t\t<div class=\{fadedWhileRecording\} inert=\{recording\}>\s*\{#if textContent === ""\}\s*(<ComposerAttachmentsTrigger\b[\s\S]*?\/>)\s*\{\/if\}\s*<\/div>/g;
+const attachmentBlocks = [...bar.matchAll(attachmentBlock)];
+if (attachmentBlocks.length !== 1) throw new Error("Expected one native attachment trigger");
+const trigger = attachmentBlocks[0][1];
+bar = replaceOnce(bar, attachmentBlocks[0][0], "");
+const fieldStart = '\t<div\n\t\tdata-slot="message-composer-field"';
+bar = replaceOnce(bar, fieldStart, '\t<div class="flex w-full min-w-0 items-end gap-2" data-slot="open-peach-composer-row">\n\t\t<div class={fadedWhileRecording} inert={recording}>\n\t\t\t' + trigger + '\n\t\t</div>\n' + fieldStart);
+bar = replaceOnce(bar, "relative h-full w-full rounded-composer", "relative h-full min-w-0 flex-1 rounded-composer");
+bar = replaceOnce(bar, "\t</div>\n\t{#key conversationId}", "\t</div>\n\t</div>\n\t{#key conversationId}");
+fs.writeFileSync(composer, bar);
+
+// Leave productName and executable paths intact: upstream package-ios-sideload
+// and verifyIpa rely on Payload/Open Grind.app. Set the visible Home Screen name
+// during Info.plist normalization before the existing signature is made.
+const packager = path.join(root, "scripts/package-ios-sideload.ts");
+let packageSource = fs.readFileSync(packager, "utf8");
+packageSource = replaceOnce(packageSource, "await Bun.write(path, plistXml(sideloadInfoPlist(info)));", 'info.CFBundleDisplayName = "Open Peach";\n\tawait Bun.write(path, plistXml(sideloadInfoPlist(info)));');
+fs.writeFileSync(packager, packageSource);
+const brandConfig = JSON.parse(fs.readFileSync(conf, "utf8"));
+for (const w of brandConfig.app.windows ?? []) if (w.title === "Open Grind") w.title = brand;
+fs.writeFileSync(conf, JSON.stringify(brandConfig, null, "\t") + "\n");
+
+// Replace only known brand assets, preserving functional icons, alternate app
+// icons and the original upstream license/attribution.
+const brandDir = path.join(root, "contrib/logo");
+for (const rel of ["open-grind.svg", "app-icon.svg", "AppIcon.icon/Assets/mark.svg"]) {
+    if (!fs.existsSync(path.join(brandDir, rel))) throw new Error("Missing brand asset: " + rel);
+    fs.writeFileSync(path.join(brandDir, rel), peachSvg + "\n");
+}
+const catalogPath = path.join(brandDir, "AppIcon.icon/icon.json");
+const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+catalog.fill = {"linear-gradient":["srgb:0.06275,0.06667,0.08627,1.00000","srgb:0.06275,0.06667,0.08627,1.00000"]};
+fs.writeFileSync(catalogPath, JSON.stringify(catalog, null, 2) + "\n");
+const appHtml = path.join(root, "src/app.html");
+fs.writeFileSync(appHtml, fs.readFileSync(appHtml, "utf8").replaceAll("Open Grind needs", "Open Peach needs").replaceAll("Open Grind requires", "Open Peach requires"));
+
+const appearanceModule = path.join(root, "src/lib/peach-appearance.ts");
+fs.writeFileSync(appearanceModule, 
+'export type PeachSkinId = "open-peach" | "stealth-imessage" | "stealth-work";\n'+
+'export const PEACH_SKIN_KEY = "peach.appearance.skin.v1";\n'+
+'const order: PeachSkinId[] = ["open-peach", "stealth-imessage", "stealth-work"];\n'+
+'export function getPeachSkin(): PeachSkinId { try { const v=localStorage.getItem(PEACH_SKIN_KEY); if (v === "stealth-imessage" || v === "stealth-work") return v; } catch {} return "open-peach"; }\n'+
+'export function setPeachSkin(skin: PeachSkinId) { try { localStorage.setItem(PEACH_SKIN_KEY, skin); } catch {} if (typeof document !== "undefined") { document.documentElement.dataset.peachSkin=skin; document.dispatchEvent(new Event("peach-skin-change")); } }\n'+
+'export function installPeachAppearance() { setPeachSkin(getPeachSkin()); let taps=0, last=0, x=0, y=0; const tap=(e: PointerEvent) => { if (!e.isPrimary || e.button !== 0 || e.clientY>72 || !(e.target instanceof Element) || e.target.closest("button,a,input,select,textarea,[role=button],[contenteditable=true]")) { taps=0; return; } const now=Date.now(); if(now-last>450 || Math.abs(x-e.clientX)>35 || Math.abs(y-e.clientY)>35) taps=0; x=e.clientX;y=e.clientY;last=now; if(++taps===3){taps=0;setPeachSkin(order[(order.indexOf(getPeachSkin())+1)%order.length] ?? "open-peach");}}; document.addEventListener("pointerup",tap,{passive:true}); return () => document.removeEventListener("pointerup",tap); }\n');
+const layout = path.join(root, "src/routes/+layout.svelte");
+let layoutText = fs.readFileSync(layout, "utf8");
+layoutText = replaceOnce(layoutText, 'import "../layout.css";', 'import "../layout.css";\n\timport { installPeachAppearance } from "#lib/peach-appearance";');
+layoutText = replaceOnce(layoutText, "onMount(() => {\n\t\tinstallScrollGestureBridge();", "onMount(() => {\n\t\tconst releasePeachAppearance = installPeachAppearance();\n\t\tinstallScrollGestureBridge();");
+layoutText = replaceOnce(layoutText, "return () => {\n\t\t\treleaseZoomBlock();", "return () => {\n\t\t\treleasePeachAppearance();\n\t\t\treleaseZoomBlock();");
+fs.writeFileSync(layout,layoutText);
+fs.appendFileSync(path.join(root,"src/layout.css"), '\n'+
+':root[data-peach-skin="open-peach"] { --background:#101116; --card:#171821; --popover:#1b1d28; --primary:#ffa38e; --primary-foreground:#23141a; --ring:#ffa38e; --message-bubble-out:#ffa38e; }\n'+
+':root[data-peach-skin="stealth-imessage"] { color-scheme:light; --background:#fff; --foreground:#111; --card:#f2f2f7; --card-foreground:#111; --popover:#fff; --popover-foreground:#111; --primary:#007aff; --primary-foreground:#fff; --secondary:#e5e5ea; --secondary-foreground:#111; --muted:#f2f2f7; --muted-foreground:#6c6c70; --border:#d1d1d6; --input:#f2f2f7; --message-bubble-in:#e5e5ea; --message-bubble-out:#007aff; --accent:#007aff; --accent-foreground:#fff; }\n'+
+':root[data-peach-skin="stealth-work"] { color-scheme:dark; --background:#1a1d21; --foreground:#d1d2d3; --card:#222529; --card-foreground:#d1d2d3; --popover:#222529; --popover-foreground:#d1d2d3; --primary:#4a5568; --primary-foreground:#fff; --secondary:#2c2f33; --muted:#222529; --muted-foreground:#9ea3a8; --border:#35373b; --input:#222529; --message-bubble-in:#343940; --message-bubble-out:#4a5568; }\n'+
+':root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] svg g { stroke:currentColor!important; } :root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] svg > path { fill:currentColor!important; }\n'+
+':root[data-peach-skin="stealth-imessage"] [data-slot="peach-composer-trigger"] {color:#8e8e93;} :root[data-peach-skin="stealth-work"] [data-slot="peach-composer-trigger"] {color:#9ea3a8;}\n');
+const appearancePage = path.join(peachSettingsDir, "+page.svelte");
+let page = fs.readFileSync(appearancePage,"utf8");
+page=replaceOnce(page,'import { onMount } from "svelte";','import { onMount } from "svelte";\n    import { getPeachSkin, setPeachSkin, type PeachSkinId } from "#lib/peach-appearance";\n    let skin: PeachSkinId = $state("open-peach");\n    onMount(() => { const sync=()=>{skin=getPeachSkin();}; sync(); document.addEventListener("peach-skin-change",sync); return ()=>document.removeEventListener("peach-skin-change",sync); });');
+page=replaceOnce(page,'    <p class="text-sm text-muted-foreground">Peach sends','    <label class="flex flex-col gap-2 font-medium">Appearance\n        <select bind:value={skin} onchange={()=>setPeachSkin(skin)} class="w-full rounded-lg border bg-input p-3 font-normal"><option value="open-peach">Open Peach</option><option value="stealth-imessage">Stealth: Messages</option><option value="stealth-work">Stealth: Work</option></select>\n        <span class="text-xs text-muted-foreground">Triple-tap a non-interactive spot in the top header to cycle appearances. Themes do not hide chat contents.</span>\n    </label>\n    <p class="text-sm text-muted-foreground">Peach sends');
+page=page.replaceAll('>Peach</span>','>Open Peach</span>').replaceAll('Save Peach settings','Save Open Peach settings');
+fs.writeFileSync(appearancePage,page);
+const settingsLink=path.join(root,"src/routes/(protected)/(navbar)/settings/(me)/PeachSettingsLink.svelte");
+fs.writeFileSync(settingsLink,fs.readFileSync(settingsLink,"utf8").replaceAll("<Item.Title>Peach</Item.Title>","<Item.Title>Open Peach</Item.Title>").replace("Connection and GEN instructions","Appearance, connection and GEN instructions"));
+console.log("Open Peach branding, appearance, and native paperclip attachment installed.");
