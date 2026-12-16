@@ -63,6 +63,23 @@ workflows:
           # The nix build refuses a dirty checkout, so record the change.
           git -c user.name=ci -c user.email=ci@localhost commit -qam "ci: accept iOS SDK $SDK_BUILD"
 
+      - name: Configure English-only release
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/open-grind"
+          # English is the source locale and always ships; this list is only
+          # for additional languages. Regenerate native and web locale assets.
+          nix develop .#web --command bash -euc '
+            printf "[]\n" > src/lib/i18n/shipped.json
+            bun run gen:i18n
+            bun run check:i18n-release
+          '
+          # The upstream Nix build requires a clean working tree.
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name=ci -c user.email=ci@localhost commit -m "ci: ship English only"
+          fi
+
       - name: Build sideload IPA (nix run .#build-ios)
         script: |
           set -euo pipefail
