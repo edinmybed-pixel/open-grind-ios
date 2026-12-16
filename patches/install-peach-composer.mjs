@@ -289,25 +289,37 @@ console.log("Peach secure settings installed (native keyring + Settings > Peach)
 const brand = "Open Peach";
 const peachSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="1024" height="1024"><rect width="48" height="48" fill="#101116"/><g transform="translate(4 4) scale(.8333)"><g fill="none" stroke="#FFA38E" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 15 C12 9 5 18 7 29 C9 38 16 42 24 42 C34 42 41 34 41 25 C41 16 33 11 23 15Z"/><path d="M23 15 C29 22 29 31 24 36"/><path d="M23 12 Q18 3 10 6 Q13 14 23 12Z"/><path d="M23 12 Q25 6 29 4"/></g><path fill="#FFC629" d="M40 1 Q41 7 47 8 Q41 9 40 15 Q39 9 33 8 Q39 7 40 1Z"/></g></svg>';
 const attachment = path.join(dir, "attachments/ComposerAttachmentsTrigger.svelte");
-let attachmentSource = fs.readFileSync(attachment, "utf8");
-// The source already has PaperclipIcon; relocate the very same button, not its handler.
+const attachmentSource = fs.readFileSync(attachment, "utf8");
 if (!attachmentSource.includes("PaperclipIcon")) throw new Error("Unexpected upstream attachment icon");
-attachmentSource = replaceOnce(attachmentSource, "absolute inset-e-8.5 bottom-0", "relative flex shrink-0 items-center justify-center size-11");
-attachmentSource = replaceOnce(attachmentSource, 'class="focus-ring-icon relative ps-(--icon-start) pe-1.5 [--icon-size:--spacing(5.5)] [--icon-start:--spacing(2)]"', 'class="focus-ring-icon relative! size-11! rounded-full! bg-[#007AFF]! p-0! text-white! hover:bg-[#006ce0]!"');
-attachmentSource = replaceOnce(attachmentSource, '<PaperclipIcon {...props} class="size-5.5" />', '<PaperclipIcon {...props} color="#ffffff" class="size-5.5" />');
-fs.writeFileSync(attachment, attachmentSource);
 
+// Keep the native component, refs, transitions, disabled state and click handler.
+// Its utility class strings are not part of the stable interface; upstream changes
+// them between builds. Move the entire attachment block using component structure.
 let bar = fs.readFileSync(composer, "utf8");
-const attachmentBlock = /\t\t<div class=\{fadedWhileRecording\} inert=\{recording\}>\s*\{#if textContent === ""\}\s*(<ComposerAttachmentsTrigger\b[\s\S]*?\/>)\s*\{\/if\}\s*<\/div>/g;
+const attachmentBlock = /<div\s+class=\{fadedWhileRecording\}\s+inert=\{recording\}\s*>\s*(?:\{#if\s+textContent\s*===\s*["']{2}\s*\}\s*)?(<ComposerAttachmentsTrigger\b[\s\S]*?\/>)\s*(?:\{\/if\}\s*)?<\/div>/g;
 const attachmentBlocks = [...bar.matchAll(attachmentBlock)];
-if (attachmentBlocks.length !== 1) throw new Error("Expected one native attachment trigger");
+if (attachmentBlocks.length !== 1) throw new Error("Expected one native attachment trigger block; found " + attachmentBlocks.length);
 const trigger = attachmentBlocks[0][1];
 bar = replaceOnce(bar, attachmentBlocks[0][0], "");
-const fieldStart = '\t<div\n\t\tdata-slot="message-composer-field"';
-bar = replaceOnce(bar, fieldStart, '\t<div class="flex w-full min-w-0 items-end gap-2" data-slot="open-peach-composer-row">\n\t\t<div class={fadedWhileRecording} inert={recording}>\n\t\t\t' + trigger + '\n\t\t</div>\n' + fieldStart);
-bar = replaceOnce(bar, "relative h-full w-full rounded-composer", "relative h-full min-w-0 flex-1 rounded-composer");
-bar = replaceOnce(bar, "\t</div>\n\t{#key conversationId}", "\t</div>\n\t</div>\n\t{#key conversationId}");
+const fields = [...bar.matchAll(/<div\s+data-slot=["']message-composer-field["']/g)];
+if (fields.length !== 1) throw new Error("Expected one composer field; found " + fields.length);
+const fieldStart = fields[0][0];
+bar = replaceOnce(bar, fieldStart, '<div class="flex w-full min-w-0 items-end gap-2" data-slot="open-peach-composer-row">\n\t\t<div data-slot="open-peach-attachment" class={fadedWhileRecording} inert={recording}>\n\t\t\t' + trigger + '\n\t\t</div>\n\t' + fieldStart);
+const fieldEnds = [...bar.matchAll(/<\/div>\s*\{#key\s+conversationId\s*\}/g)];
+if (fieldEnds.length !== 1) throw new Error("Expected one composer field end; found " + fieldEnds.length);
+bar = replaceOnce(bar, fieldEnds[0][0], fieldEnds[0][0].replace("</div>", "</div>\n\t</div>"));
 fs.writeFileSync(composer, bar);
+
+// Scope styling to the relocated component. No dependency on upstream utility
+// class spellings; no replacement button and no modification of the action.
+fs.appendFileSync(path.join(root, "src/layout.css"), '\n'+
+'[data-slot="open-peach-composer-row"] > [data-slot="message-composer-field"] { flex:1 1 0%; min-width:0; width:auto; }\n'+
+'[data-slot="open-peach-attachment"] { flex:0 0 44px; width:44px; height:44px; }\n'+
+'[data-slot="open-peach-attachment"] [data-slot="composer-attachments-trigger"] { position:relative!important; inset:auto!important; width:44px!important; height:44px!important; }\n'+
+'[data-slot="open-peach-attachment"] button { position:relative!important; inset:auto!important; display:flex!important; align-items:center!important; justify-content:center!important; width:44px!important; height:44px!important; min-width:44px!important; padding:0!important; border-radius:50%!important; background:#007aff!important; color:white!important; }\n'+
+'[data-slot="open-peach-attachment"] button svg { width:22px!important; height:22px!important; color:white!important; fill:white!important; }\n'+
+'[data-slot="open-peach-attachment"] button:disabled { opacity:.45!important; }\n');
+console.log("Native paperclip relocated; original attachment action preserved.");
 
 // Leave productName and executable paths intact: upstream package-ios-sideload
 // and verifyIpa rely on Payload/Open Grind.app. Set the visible Home Screen name
