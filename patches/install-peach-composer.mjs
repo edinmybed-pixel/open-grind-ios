@@ -45,7 +45,8 @@ export async function requestReply(state: ConversationState, mode: Mode, signal:
   if (state.loading || !state.profile) throw new Error("Wait for this conversation to load.");
   const messages = readThread(state);
   if (!messages.length) throw new Error("No loaded messages.");
-  if (messages.at(-1)?.media_present || !messages.at(-1)?.text) throw new Error("The latest message is not supported text.");
+  const latest = messages.at(-1);
+  if (!latest?.text && !latest?.media_present) throw new Error("The latest message has no supported content.");
   const instruction = mode === "gen" ? genInstruction : "";
   if (mode === "gen" && !instruction) throw new Error("Enter your GEN instructions in Peach setup.");
   const response = await fetch(endpoint.href, {
@@ -53,7 +54,7 @@ export async function requestReply(state: ConversationState, mode: Mode, signal:
     headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json", "X-Peach-Client": "open-grind" },
     body: JSON.stringify({ source: "manual", reason: "menu_regen",
       profile_id: "grindr:" + String(state.profile.profileId), profile_context_fresh: false,
-      messages, whore_mode: mode === "whore", instruction, can_ask_ed: false })
+      messages, whore_mode: mode === "whore", instruction: latest?.media_present && !latest.text ? [instruction, "The latest turn contains media only. You cannot see the media. If the sender is incoming, acknowledge receipt naturally using the conversation context; do not describe or claim to have seen its contents. If outgoing, suggest a follow-up only when appropriate. Never invent visual details."].filter(Boolean).join(" ").slice(0, 1200) : instruction, telemetry: { reason: "menu_regen", flow: "open-grind", mode }, can_ask_ed: false })
   });
   if (!response.ok) throw new Error("Peach request failed (" + response.status + ").");
   const data = await response.json();
