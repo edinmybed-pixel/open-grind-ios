@@ -111,6 +111,29 @@ workflows:
             git -c user.name=ci -c user.email=ci@localhost commit -m "ci: ship English only"
           fi
 
+      - name: Install Peach composer and increment app version
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/open-grind"
+          nix develop .#web --command bash -s <<'PEACH_BUILD'
+          set -euo pipefail
+          node "$CM_BUILD_DIR/patches/install-peach-composer.mjs" "$PWD"
+          build_number="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-}}"
+          [[ "$build_number" =~ ^[1-9][0-9]*$ ]] || { echo "Missing Codemagic build number" >&2; exit 1; }
+          # Increment the upstream marketing patch version for the custom build.
+          # The numeric build code increases with every Codemagic project build.
+          version=$(bun -e 'const c=await Bun.file("src-tauri/tauri.conf.json").json(); const [a,b,p]=c.version.split("-")[0].split(".").map(Number); console.log(a+"."+b+"."+(p+1)+"-peach-dev")')
+          base_code=$(bun -e 'const c=await Bun.file("src-tauri/tauri.conf.json").json(); console.log(c.bundle.android.versionCode)')
+          code=$((base_code + 10 * build_number))
+          bun scripts/bump-version.ts "$version" --code "$code"
+          bun run check:version
+          echo "PEACH_SHORT_VERSION=${version%%-*}" >> "$CM_ENV"
+          echo "PEACH_BUILD_CODE=$code" >> "$CM_ENV"
+          echo "Peach version $version ($code)"
+          PEACH_BUILD
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -m "ci: integrate Peach composer and bump app version"
+
       - name: Build sideload IPA (nix run .#build-ios)
         script: |
           set -euo pipefail
@@ -138,6 +161,13 @@ workflows:
           unzip -q "$ipa" -d "$check"
           app=$(find "$check/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
           exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "$PEACH_SHORT_VERSION"
+          test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$PEACH_BUILD_CODE"
+          # Fail the build rather than deliver an IPA without the Peach UI.
+          grep -R -lF 'peach-composer-trigger' build > "$out/peach-bundle-proof.txt"
+          test -s "$out/peach-bundle-proof.txt"
+          echo "Peach composer marker verified in compiled frontend"
+
           {
             echo "IPA: $(basename "$ipa")"
             echo "upstream: $UPSTREAM_SHA"
@@ -158,3 +188,4 @@ workflows:
     artifacts:
       - out/*.ipa
       - out/inspection.txt
+      - out/peach-bundle-proof.txt
