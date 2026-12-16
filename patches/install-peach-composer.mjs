@@ -141,7 +141,18 @@ const button = `<script lang="ts">
 {/if}
 `;
 let modified = replaceOnce(original, 'import ComposerSubmitButton from "./ComposerSubmitButton.svelte";', 'import ComposerSubmitButton from "./ComposerSubmitButton.svelte";\n\timport PeachComposerButton from "./PeachComposerButton.svelte";');
-modified = replaceOnce(modified, 'padding="pr-10 pl-10"', 'padding={textContent === "" ? "pe-29 ps-10" : "pe-20 ps-10"}');
+// Upstream may switch physical padding classes to logical classes or
+// use a dynamic padding expression. Scope the adjustment to MessageTextInput.
+const inputTag = /<MessageTextInput\b(?:(?!\/>)[\s\S])*?\/>/g;
+const matches = [...modified.matchAll(inputTag)];
+if (matches.length !== 1) throw new Error("Expected exactly one MessageTextInput, found " + matches.length);
+const input = matches[0][0];
+const padding = /\bpadding\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\})/;
+const adjusted = padding.test(input)
+  ? input.replace(padding, 'padding={textContent === "" ? "pe-29 ps-10" : "pe-20 ps-10"}')
+  : '<div style:padding-inline-end={textContent === "" ? "4.5rem" : "2.25rem"}>\n' + input + '\n</div>';
+modified = replaceOnce(modified, input, adjusted);
+console.log("Peach composer spacing: " + (padding.test(input) ? "updated input padding" : "reserved space in wrapper"));
 modified = replaceOnce(modified, '\t\t<ComposerVoiceMessage\n', '\t\t<div class={fadedWhileRecording} inert={recording}>\n\t\t\t<PeachComposerButton disabled={disabled || recording || leaving} empty={textContent === ""} draft={textContent} onDraft={takeTypedText} />\n\t\t</div>\n\t\t<ComposerVoiceMessage\n');
 const raw = fs.readFileSync(conf, "utf8");
 const config = JSON.parse(raw);
