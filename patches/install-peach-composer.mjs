@@ -163,4 +163,99 @@ fs.writeFileSync(buttonPath, button);
 fs.writeFileSync(clientPath, client);
 fs.writeFileSync(composer, modified);
 fs.writeFileSync(conf, JSON.stringify(config,null,"\t")+"\n");
+
+// Bulk album share is explicitly initiated and confirmed by the user.
+const albumsTab = path.join(dir, "attachments/albums/ComposerAlbumsTab.svelte");
+let albumSource = fs.readFileSync(albumsTab, "utf8");
+const bulkLogic = `
+	let bulkBusy = $state(false);
+	let bulkMessage = $state("");
+	let bulkCancelled = false;
+	onDestroy(() => { bulkCancelled = true; });
+	const remainingCandidates = $derived((albums ?? []).filter(album =>
+		album.isShareable && profileId !== null &&
+		shareActions.isResolved(album.albumId) && !isShared(album.albumId) &&
+		!conversationState.messages.some(message =>
+			message.senderId === conversationState.ourProfileId &&
+			(message.type === "Album" || message.type === "ExpiringAlbum" || message.type === "ExpiringAlbumV2") &&
+			message.body?.albumId === album.albumId)
+	));
+	async function shareRemaining() {
+		const state = conversationState;
+		const target = profileId;
+		if (bulkBusy || locked || selected.size || target === null || !remainingCandidates.length) return;
+		bulkBusy = true;
+		bulkMessage = "Checking album shares and chat history...";
+		const stillHere = () => !bulkCancelled && !state.destroyed && conversationState === state && profileId === target;
+		const history = new Set<number>();
+		const collect = (messages: typeof state.messages | Awaited<ReturnType<typeof getConversation>>["messages"]) => {
+			for (const message of messages) {
+				if (message.senderId !== state.ourProfileId) continue;
+				if (message.type === "Album" || message.type === "ExpiringAlbum" || message.type === "ExpiringAlbumV2") {
+					if (message.body && typeof message.body.albumId === "number") history.add(message.body.albumId);
+				}
+			}
+		};
+		let sent = 0;
+		let skipped = 0;
+		try {
+			const candidates = [...remainingCandidates];
+			collect(state.messages);
+			// Read every available page. Never assume partial history is complete.
+			let cursor = state.pageKey;
+			const cursors = new Set<string>();
+			while (cursor !== null) {
+				if (!stillHere()) return;
+				if (cursors.has(cursor) || cursors.size >= 100) throw new Error("Could not verify the entire available history.");
+				cursors.add(cursor);
+				const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
+				collect(page.messages);
+				cursor = page.pageKey;
+			}
+			const review: MyAlbum[] = [];
+			for (const album of candidates) {
+				if (!stillHere()) return;
+				if (history.has(album.albumId)) continue;
+				try {
+					const { profileIds } = await getAlbumShares(album.albumId);
+					if (stillHere() && !profileIds.includes(target)) review.push(album);
+				} catch { skipped++; }
+			}
+			if (!stillHere()) return;
+			if (!review.length) { bulkMessage = "No verified remaining albums." + (skipped ? " Some lookups failed." : ""); return; }
+			const names = review.map(album => "• " + (album.albumName || "Unnamed album")).join("\\n");
+			if (!window.confirm("Share " + review.length + " album(s) with this chat?\\n\\n" + names + "\\n\\nAlready shared and unavailable albums are skipped. Deleted history cannot be checked.")) {
+				bulkMessage = "Cancelled."; return;
+			}
+			for (const album of review) {
+				if (!stillHere()) return;
+				try {
+					collect(state.messages);
+					if (history.has(album.albumId)) { skipped++; continue; }
+					const { profileIds } = await getAlbumShares(album.albumId);
+					if (!stillHere()) return;
+					if (profileIds.includes(target)) { skipped++; continue; }
+					await shareActions.update({ albumId: album.albumId, profileId: target, shared: true });
+					history.add(album.albumId);
+					sent++;
+				} catch {
+					// An uncertain or failed request must not be retried automatically.
+					skipped++;
+					break;
+				}
+			}
+			if (stillHere()) bulkMessage = "Shared " + sent + " album(s)." + (skipped ? " " + skipped + " skipped or uncertain; review before retrying." : "") + (sent + skipped < review.length ? " Stopped before completing the batch." : "");
+		} catch {
+			if (stillHere()) bulkMessage = "Could not verify album history. Nothing else was shared.";
+		} finally {
+			bulkBusy = false;
+		}
+	}
+`;
+albumSource = replaceOnce(albumSource, 'import { getMyAlbums } from "#lib/api/messaging/albums.ts";', 'import { onDestroy } from "svelte";\n\timport { getMyAlbums, getAlbumShares } from "#lib/api/messaging/albums.ts";\n\timport { getConversation } from "../../../messages";');
+albumSource = replaceOnce(albumSource, 'const locked = $derived(pendingUnshares > 0);', 'const locked = $derived(pendingUnshares > 0 || bulkBusy);');
+albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void shareRemaining()}>{bulkBusy ? "Checking or sharing..." : "Share remaining (" + remainingCandidates.length + ")"}</button>\n\t<p class="mt-1 text-center text-xs text-muted-foreground">Review before sharing. Skips albums already shared.</p>\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
+fs.writeFileSync(albumsTab, albumSource);
+console.log("Peach bulk album review installed.");
+
 console.log("Peach overlay installed. Run the upstream typecheck and build before installing on a device.");
