@@ -74,6 +74,37 @@ workflows:
             bun run gen:i18n
             bun run check:i18n-release
           '
+          # Keep the release guard, but avoid substring collisions with English.
+          git apply <<'OPEN_GRIND_CATALOG_CHECK_PATCH'
+          diff --git a/scripts/check-release-bundle.ts b/scripts/check-release-bundle.ts
+          index d41c2f6..5be81bf 100644
+          --- a/scripts/check-release-bundle.ts
+          +++ b/scripts/check-release-bundle.ts
+          @@ -180,7 +180,22 @@ function leaksOf(texts: Fixture[]): string[] {
+           }
+           
+           const fixtureLeaks = leaksOf(fixtures);
+          -const catalogLeaks = leaksOf(catalogs);
+          +// Check actual string literals in compiled JavaScript. A raw substring scan
+          +// mistakes English "Open Relationship", "Open Grind discussion" and
+          +// "{{count}} hrs" for unshipped French catalog entries.
+          +const bundleLiterals = new Map(
+          +	files
+          +		.filter(({ path }) => /\.[cm]?js$/.test(path))
+          +		.map(({ path, text }) => [
+          +			path,
+          +			new Set(literalTexts(ts.createSourceFile(path, text, ts.ScriptTarget.Latest))),
+          +		]),
+          +);
+          +const catalogLeaks = catalogs.flatMap(({ text, source }) =>
+          +	files
+          +		.filter((file) => bundleLiterals.get(file.path)?.has(text) ?? shipsIn(file, text))
+          +		.map((file) => `build/${file.path}: "${text}" from ${source}`),
+          +);
+           if (fixtureLeaks.length > 0) {
+           	console.error("error: demo fixture text ships in the release build");
+           	for (const leak of fixtureLeaks) console.error(`  ${leak}`);
+          OPEN_GRIND_CATALOG_CHECK_PATCH
           # The upstream Nix build requires a clean working tree.
           git add -A
           if ! git diff --cached --quiet; then
