@@ -1,0 +1,49 @@
+name: Trigger Codemagic Peach IPA
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'codemagic.yaml'
+      - 'patches/**'
+      - '.github/workflows/codemagic-trigger.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: codemagic-peach-trigger
+  cancel-in-progress: false
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start Codemagic iOS sideload build
+        env:
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CODEMAGIC_API_TOKEN" ]]; then
+            echo "::error::CODEMAGIC_API_TOKEN repository secret is missing"
+            exit 1
+          fi
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
+          http=$(curl --silent --show-error --max-time 60 --output "$response" --write-out '%{http_code}' \
+            --request POST \
+            --header "x-auth-token: $CODEMAGIC_API_TOKEN" \
+            --header 'Content-Type: application/json' \
+            --data '{"workflow_id":"ios-sideload","branch":"main"}' \
+            'https://api.codemagic.io/api/v3/apps/6b1305c7d5c90ea9bd0914a7/builds')
+          if [[ "$http" != 2* ]]; then
+            echo "::error::Codemagic start request failed (HTTP $http)"
+            exit 1
+          fi
+          id=$(jq -r '.build_id // .buildId // .id // .build.id // .build._id // empty' "$response")
+          echo "Codemagic accepted the build request (HTTP $http)."
+          if [[ "$id" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo "Build: https://codemagic.io/app/6b1305c7d5c90ea9bd0914a7/build/$id"
+            printf '### Codemagic build\n[Open build %s](https://codemagic.io/app/6b1305c7d5c90ea9bd0914a7/build/%s)\n' "$id" "$id" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Build ID not returned in a recognized format. Check the Codemagic dashboard."
+          fi
