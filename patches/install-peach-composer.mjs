@@ -112,7 +112,7 @@ const button = `<script lang="ts">
 <button type="button" data-slot="peach-composer-trigger" data-mode={mode}
   aria-label={"Peach " + mode + ". Tap to draft; swipe up for GEN, down for Whore. Repeat swipe to reset."}
   aria-busy={busy}
-  class={["focus-ring-icon absolute bottom-0 z-10 flex size-11 touch-none items-center justify-center rounded-full disabled:pointer-events-none disabled:opacity-50", empty ? "inset-e-[72px]" : "inset-e-[36px]"]}
+  class={["focus-ring-icon absolute bottom-0 z-10 flex size-11 touch-none items-center justify-center rounded-full disabled:pointer-events-none disabled:opacity-50", empty ? "inset-e-0" : "inset-e-[36px]"]}
   {disabled} {@attach holdsFieldFocus}
   onpointerdown={(e) => { if (!e.isPrimary || e.button !== 0) return; swiped=false; start={id:e.pointerId,x:e.clientX,y:e.clientY}; e.currentTarget.setPointerCapture(e.pointerId); }}
   onpointerup={(e) => { if(start?.id!==e.pointerId) return; const dy=e.clientY-start.y,dx=e.clientX-start.x; start=null; if(Math.abs(dy)>=18&&Math.abs(dy)>Math.abs(dx)){swiped=true;choose(dy<0?"gen":"whore");} }}
@@ -150,11 +150,14 @@ if (matches.length !== 1) throw new Error("Expected exactly one MessageTextInput
 const input = matches[0][0];
 const padding = /\bpadding\s*=\s*(?:"[^"]*"|'[^']*'|\{[^{}]*\})/;
 const adjusted = padding.test(input)
-  ? input.replace(padding, 'padding={textContent === "" ? "pe-29 ps-10" : "pe-20 ps-10"}')
-  : '<div style:padding-inline-end={textContent === "" ? "4.5rem" : "2.25rem"}>\n' + input + '\n</div>';
+  ? input.replace(padding, 'padding="pe-20 ps-10"')
+  : '<div style:padding-inline-end={"2.25rem"}>\n' + input + '\n</div>';
 modified = replaceOnce(modified, input, adjusted);
 console.log("Peach composer spacing: " + (padding.test(input) ? "updated input padding" : "reserved space in wrapper"));
 modified = replaceOnce(modified, '\t\t<ComposerVoiceMessage\n', '\t\t<div class={fadedWhileRecording} inert={recording}>\n\t\t\t<PeachComposerButton disabled={disabled || recording || leaving} empty={textContent === ""} draft={textContent} onDraft={takeTypedText} />\n\t\t</div>\n\t\t<ComposerVoiceMessage\n');
+// Remove the microphone offer while retaining the upstream send button for typed drafts.
+modified = replaceOnce(modified, 'offered={textContent === ""}', 'offered={false}');
+modified = replaceOnce(modified, '<ComposerSubmitButton />', '{#if textContent.trim() !== ""}<ComposerSubmitButton />{/if}');
 const raw = fs.readFileSync(conf, "utf8");
 const config = JSON.parse(raw);
 const csp = config.app.security.csp;
