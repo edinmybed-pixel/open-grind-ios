@@ -391,3 +391,122 @@ let motionComposer=fs.readFileSync(composer,"utf8");
 motionComposer=motionComposer.replace('padding="pe-20 ps-10"','padding="pe-24 ps-3"');
 fs.writeFileSync(composer,motionComposer);
 fs.appendFileSync(path.join(root,"src/layout.css"),"\n[data-slot=\"peach-composer-trigger\"] {width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;--peach-active:#ED916F;--peach-ready-gold:#F4C34D}\n[data-slot=\"peach-composer-trigger\"][data-mode=\"gen\"]{--peach-active:#35B46D}\n[data-slot=\"peach-composer-trigger\"][data-mode=\"whore\"]{--peach-active:#EA505C}\n[data-slot=\"peach-composer-trigger\"] .peach-motion-fruit{transform-origin:24px 27px}\n[data-slot=\"peach-composer-trigger\"] .peach-motion-spark{transform-origin:39px 9px}\n[data-slot=\"peach-composer-trigger\"][data-pulse=\"1\"] .peach-motion-fruit{animation:open-peach-pop 1.25s ease-in-out}\n[data-slot=\"peach-composer-trigger\"][aria-busy=\"true\"] .peach-motion-fruit{animation:open-peach-rock 1.5s ease-in-out infinite}\n[data-slot=\"peach-composer-trigger\"][aria-busy=\"true\"] .peach-motion-spark{animation:open-peach-twinkle 1.1s ease-in-out infinite}\n[data-slot=\"peach-composer-trigger\"][data-ready=\"1\"] .peach-ready-art{filter:drop-shadow(.25px .85px .65px #0007);animation:open-peach-gold .85s ease-out both}\n[data-slot=\"peach-composer-trigger\"][data-ready=\"1\"] .peach-motion-spark{animation:open-peach-pop .65s ease-out}\n[data-slot=\"message-composer-field\"]{--peach-active:#ED916F}\n[data-slot=\"message-composer-field\"]:has([data-slot=\"peach-composer-trigger\"][data-mode=\"gen\"]){--peach-active:#35B46D}\n[data-slot=\"message-composer-field\"]:has([data-slot=\"peach-composer-trigger\"][data-mode=\"whore\"]){--peach-active:#EA505C}\n[data-slot=\"message-composer-field\"]:has([data-slot=\"peach-composer-trigger\"][data-pulse=\"1\"]){animation:open-peach-breathe 1.25s ease-in-out}\n[data-slot=\"message-composer-field\"]:has([data-slot=\"peach-composer-trigger\"][aria-busy=\"true\"]){position:relative}\n[data-slot=\"message-composer-field\"]:has([data-slot=\"peach-composer-trigger\"][aria-busy=\"true\"])::after{content:\"\";position:absolute;inset:0;border-radius:inherit;pointer-events:none;border:1px solid transparent; background:linear-gradient(90deg,transparent,var(--peach-active),transparent) 0 0/200% 100%;-webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);-webkit-mask-composite:xor;mask-composite:exclude;padding:1px;animation:open-peach-travel 1.8s linear infinite}\n[data-slot=\"message-composer-field\"] :is(button[aria-label*=\"sticker\" i],button[title*=\"sticker\" i],button[aria-label*=\"gaymoji\" i],button[title*=\"gaymoji\" i],[data-slot*=\"sticker\" i],[data-slot*=\"gaymoji\" i]){display:none!important}\n[data-slot=\"message-composer-field\"] :is(button[data-slot*=\"submit\" i],button[aria-label=\"Send message\" i]){min-width:44px;min-height:44px}\n@keyframes open-peach-pop{0%,100%{transform:scale(1)}45%{transform:scale(1.15)}}\n@keyframes open-peach-rock{0%,100%{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}\n@keyframes open-peach-twinkle{0%,100%{transform:scale(.8);opacity:.65}50%{transform:scale(1.22);opacity:1}}\n@keyframes open-peach-gold{0%{opacity:.5;filter:brightness(1.5)}100%{opacity:1;filter:drop-shadow(.25px .85px .65px #0007)}}\n@keyframes open-peach-breathe{0%,100%{box-shadow:none}45%{box-shadow:0 0 0 1.5px var(--peach-active),0 0 8px color-mix(in srgb,var(--peach-active) 30%,transparent)}}\n@keyframes open-peach-travel{to{background-position:200% 0}}\n@media(prefers-reduced-motion:reduce){[data-slot=\"peach-composer-trigger\"] *,[data-slot=\"message-composer-field\"],[data-slot=\"message-composer-field\"]::after{animation:none!important}}\n");
+
+ 
+// Header Peach + OLED glass appearance. Extend the existing native components;
+// keep the single draft generator, conversation state, focus and manual send.
+const chatDir = path.dirname(dir);
+const screenPath = path.join(chatDir, "ConversationScreen.svelte");
+const navPath = path.join(chatDir, "conversation-nav-bar/ConversationNavBar.svelte");
+const profilePath = path.join(chatDir, "conversation-nav-bar/ConversationNavBarProfile.svelte");
+const bubblePath = path.join(chatDir, "messages/message/MessageBubble.svelte");
+
+let headerComposer = fs.readFileSync(composer, "utf8");
+headerComposer = replaceOnce(headerComposer, '\n\timport PeachComposerButton from "./PeachComposerButton.svelte";', "");
+headerComposer = replaceOnce(headerComposer, '\t\t<div class={fadedWhileRecording} inert={recording}>\n\t\t\t<PeachComposerButton disabled={disabled || recording || leaving} empty={textContent === ""} draft={textContent} onDraft={takeTypedText} />\n\t\t</div>\n', "");
+headerComposer = replaceOnce(headerComposer, 'padding="pe-24 ps-3"', 'padding="pe-14 ps-3"');
+headerComposer = replaceOnce(headerComposer, '\tfunction takeTypedText(text: string) {', '\t// Expose the live composer to the header, not a second draft store.\n\texport function peachDraft(): string { return textContent; }\n\texport function peachDisabled(): boolean { return disabled || recording || leaving; }\n\texport function peachSetDraft(text: string): void { if (!peachDisabled()) takeTypedText(text); }\n\tfunction takeTypedText(text: string) {');
+fs.writeFileSync(composer, headerComposer);
+
+let headerButton = fs.readFileSync(buttonPath, "utf8");
+headerButton = replaceOnce(headerButton, 'class={["focus-ring-icon absolute bottom-0 z-10 flex size-11 touch-none items-center justify-center rounded-full disabled:pointer-events-none disabled:opacity-50", empty ? "inset-e-0" : "inset-e-[44px]"]}', 'class="focus-ring-overlay relative flex size-11 touch-none items-center justify-center rounded-xl disabled:pointer-events-none disabled:opacity-50"');
+headerButton = headerButton.replaceAll('absolute bottom-full right-0 z-30', 'absolute top-full right-0 mt-2 z-30');
+headerButton = headerButton.replace('max-w-full rounded-lg bg-popover', 'rounded-xl bg-popover');
+fs.writeFileSync(buttonPath, headerButton);
+
+let screen = fs.readFileSync(screenPath, "utf8");
+screen = replaceOnce(screen, '<ChatNavBar />', '<ChatNavBar {composer} {leaving} />');
+screen = replaceOnce(screen, '<Card.Content\n', '<Card.Content\n\tdata-peach-chat-content\n');
+fs.writeFileSync(screenPath, screen);
+
+let nav = fs.readFileSync(navPath, "utf8");
+nav = replaceOnce(nav, 'import ConversationNavBarProfile from "./ConversationNavBarProfile.svelte";', 'import ConversationNavBarProfile from "./ConversationNavBarProfile.svelte";\n\timport PeachComposerButton from "../message-composer/PeachComposerButton.svelte";\n\tlet { composer, leaving = false }: { composer?: { peachDraft(): string; peachDisabled(): boolean; peachSetDraft(text: string): void }; leaving?: boolean } = $props();');
+nav = replaceOnce(nav, 'tag="nav"', 'tag="nav"\n\tdata-slot="open-peach-chat-header"');
+nav = replaceOnce(nav, '</ProgressiveBlur>', '\t{#if composer && !leaving}\n\t\t{#key conversationState.conversationId}\n\t\t\t<div data-slot="open-peach-header-action" class="relative me-3 shrink-0">\n\t\t\t\t<PeachComposerButton disabled={composer.peachDisabled()} empty={composer.peachDraft().trim() === ""} draft={composer.peachDraft()} onDraft={(text) => composer?.peachSetDraft(text)} />\n\t\t\t</div>\n\t\t{/key}\n\t{/if}\n</ProgressiveBlur>');
+fs.writeFileSync(navPath, nav);
+
+let profile = fs.readFileSync(profilePath, "utf8");
+profile = replaceOnce(profile, 'href="/profile/{profile.profileId}"', 'href="/profile/{profile.profileId}"\n\tdata-slot="open-peach-header-profile"');
+profile = replaceOnce(profile, 'class="flex-1 rounded-s-', 'class="min-w-0 flex-1 rounded-s-');
+fs.writeFileSync(profilePath, profile);
+
+let bubble = fs.readFileSync(bubblePath, "utf8");
+bubble = replaceOnce(bubble, 'data-slot="message-bubble"', 'data-slot="message-bubble"\n\tdata-peach-direction={isOut ? "outgoing" : "incoming"}\n\tdata-peach-tone={tone}\n\tdata-peach-inset={inset}\n\tdata-peach-group-end={lastInStack ? "yes" : "no"}');
+fs.writeFileSync(bubblePath, bubble);
+
+// Preserve saved preferences, including the original Work skin.
+let appearance = fs.readFileSync(appearanceModule, "utf8");
+appearance = replaceOnce(appearance, 'export type PeachSkinId = "open-peach" | "stealth-imessage" | "stealth-work";', 'export type PeachSkinId = "open-peach" | "dark-stealth" | "stealth-imessage" | "stealth-work";');
+appearance = replaceOnce(appearance, 'const order: PeachSkinId[] = ["open-peach", "stealth-imessage", "stealth-work"];', 'const order: PeachSkinId[] = ["dark-stealth", "stealth-imessage", "open-peach", "stealth-work"];');
+appearance = replaceOnce(appearance, 'if (v === "stealth-imessage" || v === "stealth-work") return v; } catch {} return "open-peach";', 'if (v === "dark-stealth" || v === "stealth-imessage" || v === "stealth-work" || v === "open-peach") return v; } catch {} return "dark-stealth";');
+fs.writeFileSync(appearanceModule, appearance);
+let headerSettings = fs.readFileSync(appearancePage, "utf8");
+headerSettings = replaceOnce(headerSettings, '<option value="stealth-imessage">Stealth: Messages</option>', '<option value="dark-stealth">Dark Stealth</option><option value="stealth-imessage">Light Stealth</option>');
+fs.writeFileSync(appearancePage, headerSettings);
+
+// Based on the provided OLED / glass tokens, with a distinct compact contact
+// strip, original Peach control, and our own blue and corner geometry.
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+[data-slot="open-peach-chat-header"] > [data-scroll-intent],
+[data-slot="open-peach-chat-header"] > .relative.z-12 { min-width:0; }
+[data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"] { position:relative; inset:auto; flex:0 0 44px; }
+[data-slot="open-peach-header-action"] > :not(button) { width:max-content; max-width:min(280px,calc(100vw - 24px)); }
+
+/* Keep composer mode feedback in Open Peach after moving its trigger to nav. */
+:root[data-peach-skin="open-peach"] nav[data-slot="open-peach-chat-header"]:has([data-mode="gen"]) + [data-peach-chat-content] [data-slot="message-composer-field"] { --peach-active:#35B46D; }
+:root[data-peach-skin="open-peach"] nav[data-slot="open-peach-chat-header"]:has([data-mode="whore"]) + [data-peach-chat-content] [data-slot="message-composer-field"] { --peach-active:#EA505C; }
+:root[data-peach-skin="open-peach"] nav[data-slot="open-peach-chat-header"]:has([data-pulse="1"]) + [data-peach-chat-content] [data-slot="message-composer-field"] { animation:open-peach-breathe 1.25s ease-in-out; }
+:root[data-peach-skin="open-peach"] nav[data-slot="open-peach-chat-header"]:has([aria-busy="true"]) + [data-peach-chat-content] [data-slot="message-composer-field"]::after { content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:linear-gradient(90deg,transparent,var(--peach-active),transparent) 0 0/200% 100%;-webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);-webkit-mask-composite:xor;mask-composite:exclude;padding:1px;animation:open-peach-travel 1.8s linear infinite; }
+
+/* Neutral outline in stealth appearances; the ready state still animates. */
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] .peach-motion-fruit g { stroke:currentColor!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] .peach-motion-spark { fill:currentColor!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] .peach-ready-art > path:nth-child(-n+3) { display:none; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"] .peach-ready-art > path { fill:none!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"],[data-peach-skin="stealth-work"]) [data-slot="peach-composer-trigger"][data-ready="1"] { box-shadow:inset 0 0 0 1px currentColor; }
+
+:root[data-peach-skin="dark-stealth"] {
+  color-scheme:dark;
+  --bg-canvas:#000000; --text-primary:#f8f9fc; --text-secondary:#a2a3ac;
+  --text-placeholder:rgba(235,235,245,.42);
+  --bubble-out-bg:#355fc9; --bubble-in-bg:#25262b; --bubble-radius:16px;
+  --glass-bg:rgba(31,32,37,.76);
+  --glass-blur:blur(24px) saturate(145%);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 0 0 1px rgba(255,255,255,.09),0 6px 20px rgba(0,0,0,.35);
+  --font-ios:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+  --msg-size:17px; --msg-line:1.32; --msg-tracking:-.012em;
+  --background:var(--bg-canvas); --foreground:var(--text-primary); --card:#000000; --card-foreground:var(--text-primary);
+  --popover:#202126; --popover-foreground:var(--text-primary);
+  --primary:var(--bubble-out-bg); --primary-foreground:#fff; --secondary:#292a30; --secondary-foreground:var(--text-primary);
+  --muted:#212229; --muted-foreground:var(--text-secondary); --border:#303137; --input:#22232a;
+  --ring:#799bff; --accent:#355fc9; --accent-foreground:#fff;
+  --message-bubble-in:var(--bubble-in-bg); --message-bubble-out:var(--bubble-out-bg);
+  --font-sans:var(--font-ios);
+  font-family:var(--font-ios);
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-chat-header"] { padding-inline:12px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-chat-header"] a[href="/chat"] { flex:0 0 44px; width:44px; height:44px; margin:0 10px 0 0; border-radius:14px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-chat-header"] a[href="/chat"] svg { width:22px; height:22px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] { padding:7px 10px; border-radius:16px; margin-inline-end:10px; min-width:0; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-action"] { margin-inline-end:0; }
+:root[data-peach-skin="dark-stealth"] [data-slot="peach-composer-trigger"] { color:#e2e3ea; border-radius:14px; }
+:root[data-peach-skin="dark-stealth"] :is([data-slot="open-peach-header-profile"],[data-slot="open-peach-chat-header"] a[href="/chat"],[data-slot="peach-composer-trigger"],[data-slot="message-composer-field"],[data-slot="open-peach-attachment"] button) {
+  background:var(--glass-bg)!important; box-shadow:var(--glass-shadow);
+  -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="messages-scroller"] { padding-inline:12px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-tone="sent"] { color:var(--text-primary); border-radius:var(--bubble-radius); }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-inset="text"] { max-width:min(77%,400px); font-size:var(--msg-size); line-height:var(--msg-line); letter-spacing:var(--msg-tracking); padding:9px 13px; overflow-wrap:anywhere; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-direction="incoming"][data-peach-group-end="yes"] { border-bottom-left-radius:9px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-direction="outgoing"][data-peach-group-end="yes"] { border-bottom-right-radius:9px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer"] { padding-inline:12px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] { border-radius:16px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] textarea { color:var(--text-primary); font-family:var(--font-ios); font-size:17px; line-height:1.3; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] textarea::placeholder { color:var(--text-placeholder); }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-attachment"] button { border-radius:14px!important; color:var(--text-primary)!important; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] button[type="submit"] { width:44px; min-width:44px; height:44px; min-height:44px; border-radius:14px; padding:0; background:var(--bubble-out-bg); color:white; }
+@media(prefers-reduced-motion:reduce) {
+  [data-peach-chat-content] [data-slot="message-composer-field"],[data-peach-chat-content] [data-slot="message-composer-field"]::after { animation:none!important; }
+}
+`);
+console.log("Peach moved to conversation header; Dark Stealth installed.");
