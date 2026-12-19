@@ -427,7 +427,8 @@ fs.writeFileSync(navPath, nav);
 
 let profile = fs.readFileSync(profilePath, "utf8");
 profile = replaceOnce(profile, 'href="/profile/{profile.profileId}"', 'href="/profile/{profile.profileId}"\n\tdata-slot="open-peach-header-profile"');
-profile = replaceOnce(profile, 'class="flex-1 rounded-s-', 'class="min-w-0 flex-1 rounded-s-');
+// Size the profile through our own stable data-slot in CSS below.
+// Upstream utility classes can change without breaking the installer.
 fs.writeFileSync(profilePath, profile);
 
 let bubble = fs.readFileSync(bubblePath, "utf8");
@@ -448,7 +449,8 @@ fs.writeFileSync(appearancePage, headerSettings);
 // strip, original Peach control, and our own blue and corner geometry.
 fs.appendFileSync(path.join(root, "src/layout.css"), `
 [data-slot="open-peach-chat-header"] > [data-scroll-intent],
-[data-slot="open-peach-chat-header"] > .relative.z-12 { min-width:0; }
+[data-slot="open-peach-chat-header"] > .relative.z-12,
+[data-slot="open-peach-header-profile"] { min-width:0; }
 [data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"] { position:relative; inset:auto; flex:0 0 44px; }
 [data-slot="open-peach-header-action"] > :not(button) { width:max-content; max-width:min(280px,calc(100vw - 24px)); }
 
