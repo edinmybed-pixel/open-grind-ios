@@ -204,6 +204,7 @@ workflows:
           test -s "$out/peach-bundle-proof.txt"
           grep -R -lF "open-peach-composer-row" build >> "$out/peach-bundle-proof.txt"
           grep -R -lF "peach.appearance.skin.v1" build >> "$out/peach-bundle-proof.txt"
+          grep -R -lF "open-peach-sparkle" build >> "$out/peach-bundle-proof.txt"
           echo "Peach composer marker verified in compiled frontend"
 
           {

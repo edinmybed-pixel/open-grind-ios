@@ -583,3 +583,158 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 }
 `);
 console.log("Distance label shadow and Messages-style thread list installed.");
+
+// ── iOS pass: composer ✦ sparkle (proxies the header Peach — one generator),
+// circles/capsules, iMessage bubbles, chevron back, arrow-up send.
+{
+  let c = fs.readFileSync(composer, "utf8");
+  c = replaceOnce(c, 'padding="pe-14 ps-3"', 'padding="pe-24 ps-3"');
+  c = replaceOnce(c, '\t\t\n\t\t<ComposerVoiceMessage\n', `\t\t<div class={fadedWhileRecording} inert={recording}>
+\t\t\t<button
+\t\t\t\ttype="button"
+\t\t\t\tdata-slot="open-peach-sparkle"
+\t\t\t\taria-label="Draft with Peach"
+\t\t\t\tdisabled={disabled || recording || leaving}
+\t\t\t\tclass={["focus-ring-icon absolute bottom-0 z-10 flex size-11 touch-none items-center justify-center rounded-full disabled:pointer-events-none disabled:opacity-40", textContent.trim() === "" ? "inset-e-0" : "inset-e-[44px]"]}
+\t\t\t\tonpointerdown={(e) => e.preventDefault()}
+\t\t\t\tonclick={() => (document.querySelector('[data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"]') as HTMLButtonElement | null)?.click()}
+\t\t\t>
+\t\t\t\t<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path class="open-peach-sparkle-big" fill="currentColor" d="M10 3.5c.5 3.9 2.6 6 6.5 6.5-3.9.5-6 2.6-6.5 6.5-.5-3.9-2.6-6-6.5-6.5 3.9-.5 6-2.6 6.5-6.5Z"/><path class="open-peach-sparkle-small" fill="currentColor" d="M18 13.5c.25 1.9 1.1 2.75 3 3-1.9.25-2.75 1.1-3 3-.25-1.9-1.1-2.75-3-3 1.9-.25 2.75-1.1 3-3Z"/></svg>
+\t\t\t</button>
+\t\t</div>
+\t\t<ComposerVoiceMessage
+`);
+  fs.writeFileSync(composer, c);
+
+  const submitPath = path.join(dir, "ComposerSubmitButton.svelte");
+  let s = fs.readFileSync(submitPath, "utf8");
+  s = replaceOnce(s, 'import PaperPlaneRightIcon from "phosphor-svelte/lib/PaperPlaneRightIcon";', 'import PaperPlaneRightIcon from "phosphor-svelte/lib/PaperPlaneRightIcon";\n\timport ArrowUpIcon from "phosphor-svelte/lib/ArrowUpIcon";');
+  s = replaceOnce(s, '<PaperPlaneRightIcon weight="fill" {...props} />', '<PaperPlaneRightIcon weight="fill" data-peach-icon="plane" {...props} />\n\t\t<ArrowUpIcon weight="bold" data-peach-icon="arrow" {...props} />');
+  fs.writeFileSync(submitPath, s);
+
+  let n = fs.readFileSync(navPath, "utf8");
+  n = replaceOnce(n, 'import ArrowLeftIcon from "phosphor-svelte/lib/ArrowLeftIcon";', 'import ArrowLeftIcon from "phosphor-svelte/lib/ArrowLeftIcon";\n\timport CaretLeftIcon from "phosphor-svelte/lib/CaretLeftIcon";');
+  n = replaceOnce(n, '<ArrowLeftIcon size={32} />', '<ArrowLeftIcon size={32} data-peach-icon="arrow-back" />\n\t\t<CaretLeftIcon size={22} weight="bold" data-peach-icon="chevron-back" />');
+  fs.writeFileSync(navPath, n);
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* ✦ composer sparkle: same Peach draft as the header button. Only the sparkle glows. */
+[data-slot="open-peach-sparkle"] { color:var(--peach-active,#ED916F); }
+[data-slot="open-peach-sparkle"] svg { overflow:visible; }
+[data-slot="open-peach-sparkle"] .open-peach-sparkle-big { transform-origin:10px 10px; }
+[data-slot="open-peach-sparkle"] .open-peach-sparkle-small { transform-origin:18px 16.5px; }
+[data-slot="open-peach-sparkle"]:active svg { transform:scale(.88); transition:transform .12s; }
+:root:has([data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"][aria-busy="true"]) [data-slot="open-peach-sparkle"] svg { filter:drop-shadow(0 0 4px currentColor); }
+:root:has([data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"][aria-busy="true"]) [data-slot="open-peach-sparkle"] .open-peach-sparkle-big { animation:open-peach-twinkle 1.1s ease-in-out infinite; }
+:root:has([data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"][aria-busy="true"]) [data-slot="open-peach-sparkle"] .open-peach-sparkle-small { animation:open-peach-twinkle 1.1s ease-in-out .35s infinite; }
+:root:has([data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"][data-mode="gen"]) [data-slot="open-peach-sparkle"] { color:#35B46D; }
+:root:has([data-slot="open-peach-header-action"] [data-slot="peach-composer-trigger"][data-mode="whore"]) [data-slot="open-peach-sparkle"] { color:#EA505C; }
+
+/* Icon swaps: iOS chevron + arrow-up in the Stealth skins, originals elsewhere. */
+[data-peach-icon="chevron-back"], [data-peach-icon="arrow"] { display:none; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-peach-icon="arrow-back"],
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-peach-icon="plane"] { display:none; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-peach-icon="chevron-back"],
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-peach-icon="arrow"] { display:block; }
+
+/* Dark Stealth, iOS geometry: glass circles + capsules, system blue, iMessage bubbles. */
+:root[data-peach-skin="dark-stealth"] {
+  --bubble-out-bg:#0A84FF; --bubble-in-bg:#26252A; --bubble-radius:18px;
+  --glass-bg:rgba(44,44,48,.62);
+  --glass-blur:blur(28px) saturate(180%);
+  --glass-shadow:inset 0 .5px 0 rgba(255,255,255,.22),inset 0 0 0 .5px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.4);
+  --primary:#0A84FF; --accent:#0A84FF; --ring:#0A84FF;
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-chat-header"] a[href="/chat"],
+:root[data-peach-skin="dark-stealth"] [data-slot="peach-composer-trigger"],
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-attachment"] button { border-radius:999px!important; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] { border-radius:999px; padding:5px 16px 5px 5px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [role="heading"] { font-size:16px; font-weight:600; letter-spacing:-.01em; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] { border-radius:22px; min-height:44px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] textarea { font-size:17px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] button[type="submit"] {
+  width:44px; min-width:44px; height:44px; min-height:44px; padding:6px; border-radius:999px;
+  background:#0A84FF content-box; color:#fff;
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="message-composer-field"] button[type="submit"] svg { width:18px; height:18px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-sparkle"] { color:#e9e9ef; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-inset="text"] { padding:7px 12px; max-width:min(75%,400px); }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-direction="incoming"][data-peach-group-end="yes"] { border-bottom-left-radius:5px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="message-bubble"][data-peach-direction="outgoing"][data-peach-group-end="yes"] { border-bottom-right-radius:5px; }
+@media(prefers-reduced-motion:reduce){ [data-slot="open-peach-sparkle"] * { animation:none!important; } }
+`);
+console.log("iOS pass: composer sparkle, circles/capsules, iMessage bubbles installed.");
+
+// ── Hold ✦ for modes (Peach / GEN / Whore) + iOS 26 centered contact header.
+{
+  let b = fs.readFileSync(buttonPath, "utf8");
+  b = replaceOnce(b, '  async function generate() {', `  function setMode(next: Mode) { if (next === mode) return; choose(next === "normal" ? mode : next); }
+  $effect(() => { const on = (e: Event) => setMode((e as CustomEvent<Mode>).detail); window.addEventListener("open-peach-mode", on); return () => window.removeEventListener("open-peach-mode", on); });
+  async function generate() {`);
+  fs.writeFileSync(buttonPath, b);
+
+  let c = fs.readFileSync(composer, "utf8");
+  c = replaceOnce(c, '\texport function peachSetDraft(text: string): void {', `\tlet peachMenu = $state(false);
+\tlet peachHold: ReturnType<typeof setTimeout> | undefined;
+\tlet peachHeld = false;
+\tfunction peachMode(next: "normal" | "gen" | "whore") { peachMenu = false; window.dispatchEvent(new CustomEvent("open-peach-mode", { detail: next })); }
+\texport function peachSetDraft(text: string): void {`);
+  c = replaceOnce(c, '\t\t\t\tonpointerdown={(e) => e.preventDefault()}\n\t\t\t\tonclick={() => (document', `\t\t\t\tonpointerdown={(e) => { e.preventDefault(); peachHeld = false; clearTimeout(peachHold); peachHold = setTimeout(() => { peachHeld = true; peachMenu = true; navigator.vibrate?.(10); }, 450); }}
+\t\t\t\tonpointerup={() => clearTimeout(peachHold)}
+\t\t\t\tonpointercancel={() => clearTimeout(peachHold)}
+\t\t\t\tonpointerleave={() => clearTimeout(peachHold)}
+\t\t\t\toncontextmenu={(e) => e.preventDefault()}
+\t\t\t\tonclick={() => peachHeld ? (peachHeld = false) : (document`);
+  c = replaceOnce(c, '\t\t\t</button>\n\t\t</div>\n\t\t<ComposerVoiceMessage\n', `\t\t\t</button>
+\t\t\t{#if peachMenu}
+\t\t\t\t<button type="button" aria-label="Close Peach modes" data-slot="open-peach-mode-scrim" class="fixed inset-0 z-20 cursor-default" onclick={() => (peachMenu = false)}></button>
+\t\t\t\t<div role="menu" data-slot="open-peach-mode-menu" class="absolute bottom-full inset-e-0 z-30 mb-2 flex min-w-44 flex-col overflow-hidden">
+\t\t\t\t\t<button type="button" role="menuitem" onclick={() => peachMode("normal")}><span style="background:#ED916F"></span>Peach</button>
+\t\t\t\t\t<button type="button" role="menuitem" onclick={() => peachMode("gen")}><span style="background:#35B46D"></span>GEN</button>
+\t\t\t\t\t<button type="button" role="menuitem" onclick={() => peachMode("whore")}><span style="background:#EA505C"></span>Whore</button>
+\t\t\t\t</div>
+\t\t\t{/if}
+\t\t</div>
+\t\t<ComposerVoiceMessage
+`);
+  fs.writeFileSync(composer, c);
+
+  // Center the contact inside the bar's content row (below any safe-area inset).
+  let n = fs.readFileSync(navPath, "utf8");
+  n = replaceOnce(n, 'contentClass="flex items-center h-full"', 'contentClass="relative flex items-center h-full"');
+  fs.writeFileSync(navPath, n);
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+[data-slot="open-peach-sparkle"] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+[data-slot="open-peach-mode-menu"] {
+  border-radius:14px; background:rgba(44,44,48,.82); color:#fff;
+  -webkit-backdrop-filter:blur(28px) saturate(180%); backdrop-filter:blur(28px) saturate(180%);
+  box-shadow:inset 0 .5px 0 rgba(255,255,255,.2),0 12px 32px rgba(0,0,0,.45);
+  transform-origin:bottom right; animation:open-peach-menu .22s cubic-bezier(.2,.9,.3,1.2);
+}
+[data-slot="open-peach-mode-menu"] button { display:flex; align-items:center; gap:10px; min-height:44px; padding:0 16px; font-size:17px; text-align:start; }
+[data-slot="open-peach-mode-menu"] button + button { border-top:.5px solid rgba(255,255,255,.12); }
+[data-slot="open-peach-mode-menu"] button:active { background:rgba(255,255,255,.1); }
+[data-slot="open-peach-mode-menu"] span { width:10px; height:10px; border-radius:999px; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-mode-menu"] { background:rgba(242,242,247,.86); color:#000; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-mode-menu"] button + button { border-top-color:rgba(0,0,0,.1); }
+@keyframes open-peach-menu { from { opacity:0; transform:scale(.6); } }
+@media(prefers-reduced-motion:reduce){ [data-slot="open-peach-mode-menu"] { animation:none; } }
+
+/* Dark Stealth: centered contact like iOS 26 Messages — avatar on top, name capsule under it. */
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] {
+  position:absolute!important; left:50%; top:50%; transform:translate(-50%,-50%);
+  flex:none!important; height:auto!important; max-width:calc(100% - 136px); margin:0!important; padding:0!important;
+  background:none!important; box-shadow:none!important; -webkit-backdrop-filter:none!important; backdrop-filter:none!important;
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [data-slot="card-header"] { flex-direction:column; align-items:center; gap:4px; padding:0; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [data-slot="avatar"] { width:36px; height:36px; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [data-slot="card-header"] > :last-child {
+  flex-direction:row; align-items:baseline; gap:6px; max-width:100%; padding:3px 11px; border-radius:999px;
+  background:var(--glass-bg); box-shadow:var(--glass-shadow); -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+}
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [role="heading"] { font-size:13px; line-height:16px; font-weight:600; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-profile"] [data-slot="card-description"] { font-size:12px; line-height:16px; white-space:nowrap; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-action"] { margin-inline-start:auto; }
+`);
+console.log("Peach mode menu on ✦ hold + centered header installed.");
