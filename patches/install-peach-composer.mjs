@@ -512,3 +512,74 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 }
 `);
 console.log("Peach moved to conversation header; Dark Stealth installed.");
+
+// ---------------------------------------------------------------------------
+// Grid distance labels readable on bright photos (all skins), and an iOS
+// Messages-style thread list for the Stealth skins (Dark Stealth is the default).
+// Hooks are upstream's own stable data-slot attributes plus one attribute we add.
+let threadList = fs.readFileSync(path.join(root, "src/routes/(protected)/chat/ConversationsList.svelte"), "utf8");
+threadList = replaceOnce(threadList, 'data-conversation-id={conversationId}',
+	'data-conversation-id={conversationId}\n\t\t\t\t\t\t\t\tdata-open-peach-unread={conversation.data.unreadCount > 0 && !conversation.data.muted ? "1" : undefined}');
+fs.writeFileSync(path.join(root, "src/routes/(protected)/chat/ConversationsList.svelte"), threadList);
+
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+.profile-card-distance {
+  color:#fff!important;
+  text-shadow:0 1px 2px rgba(0,0,0,.9),0 0 3px rgba(0,0,0,.75),0 0 8px rgba(0,0,0,.45)!important;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) {
+  --thread-sep:color-mix(in srgb,var(--foreground) 14%,transparent);
+  --thread-secondary:var(--muted-foreground);
+  --thread-unread:#0a84ff;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversations-scroller"] { padding-inline:0; gap:0; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversations-scroller"] [data-refresh-content],
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversations-scroller"] [role="grid"] { gap:0; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversations-scroller"] [data-refresh-content]::before {
+  content:"Messages"; display:block; padding:6px 20px 10px;
+  font:700 34px/1.12 var(--font-ios,-apple-system,system-ui,sans-serif); letter-spacing:.01em; color:var(--foreground);
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] { position:relative; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [role="row"],
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item"] {
+  border:0!important; border-radius:0!important; outline-offset:-2px;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-media"] { padding:10px 12px 10px 22px!important; align-self:center; border-radius:0!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="avatar"],
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="avatar"] * {
+  width:54px!important; height:54px!important; border-radius:9999px!important;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="avatar"]::after { border-radius:9999px!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="profile-item-avatar-link"] { border-radius:0!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="profile-item-link"] {
+  position:relative; align-items:flex-start!important; padding:12px 16px 12px 0!important; border-radius:0!important; min-height:80px;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="profile-item-link"]::after {
+  content:""; position:absolute; left:0; right:0; bottom:0; height:.5px; background:var(--thread-sep); pointer-events:none;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-content"] { gap:2px; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-title"] {
+  font:600 17px/1.25 var(--font-ios,-apple-system,system-ui,sans-serif); letter-spacing:-.01em; color:var(--foreground);
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-description"] {
+  font:400 15px/1.3 var(--font-ios,-apple-system,system-ui,sans-serif); color:var(--thread-secondary)!important;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"][data-open-peach-unread="1"] [data-slot="item-description"] { color:var(--foreground)!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-actions"] {
+  align-self:flex-start; flex-direction:row!important; align-items:center!important; gap:6px!important;
+  font:400 15px/1.25 var(--font-ios,-apple-system,system-ui,sans-serif); padding-top:1px;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-actions"] > span:first-child { font-weight:400!important; color:var(--thread-secondary)!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-actions"]::after {
+  content:""; flex:0 0 8px; width:8px; height:14px; background:var(--thread-secondary); opacity:.55;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 14'%3E%3Cpath d='M1 1l6 6-6 6' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
+          mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 14'%3E%3Cpath d='M1 1l6 6-6 6' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"] [data-slot="item-actions"] [data-slot="badge"] { display:none!important; }
+:root:is([data-peach-skin="dark-stealth"],[data-peach-skin="stealth-imessage"]) [data-slot="conversation-row"][data-open-peach-unread="1"]::before {
+  content:""; position:absolute; left:7px; top:50%; width:10px; height:10px; margin-top:-5px; border-radius:50%;
+  background:var(--thread-unread); z-index:3; pointer-events:none;
+}
+`);
+console.log("Distance label shadow and Messages-style thread list installed.");
