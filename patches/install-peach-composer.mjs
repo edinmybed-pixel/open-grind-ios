@@ -738,3 +738,56 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 :root[data-peach-skin="dark-stealth"] [data-slot="open-peach-header-action"] { margin-inline-start:auto; }
 `);
 console.log("Peach mode menu on ✦ hold + centered header installed.");
+
+// ── Light Stealth parity + grid fixes (Dec 19 review).
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Grid name pills: always white on the dark photo pill (light skins set foreground to #111). */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) .media-pill { --foreground:#fff; --color-foreground:#fff; color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.45); }
+
+/* Quick filters: separate pills instead of a squared-off segmented run. */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-fixed-header] [role="toolbar"] { gap:8px; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-fixed-header] [role="toolbar"] [data-slot="toggle"] { border-radius:999px!important; }
+
+/* Less dead space between the status bar and the chips. */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-fixed-header] > .pt-fixed-header { padding-top:calc(var(--safe-area-top) + 2px); }
+
+/* WebKit pulls dark pixels in at the screen edge for the heaviest backdrop blurs:
+   that's the muddy grey band and the smear under the header/tab bar. Cap the blur in Light Stealth. */
+:root[data-peach-skin="stealth-imessage"] .pblur-layer:is([data-pblur-layer="6"],[data-pblur-layer="7"],[data-pblur-layer="8"]) { display:none; }
+:root[data-peach-skin="stealth-imessage"] .pblur-bg { opacity:.92; }
+
+/* Light Stealth gets the same iOS geometry as Dark: glass circles, capsule, arrow-up send, centered contact. */
+:root[data-peach-skin="stealth-imessage"] {
+  --glass-bg:rgba(255,255,255,.74);
+  --glass-blur:blur(24px) saturate(180%);
+  --glass-shadow:inset 0 .5px 0 rgba(255,255,255,.9),0 0 0 .5px rgba(0,0,0,.08),0 6px 18px rgba(0,0,0,.12);
+}
+:root[data-peach-skin="stealth-imessage"] :is([data-slot="open-peach-chat-header"] a[href="/chat"],[data-slot="peach-composer-trigger"],[data-slot="open-peach-attachment"] button,[data-slot="message-composer-field"]) {
+  background:var(--glass-bg)!important; box-shadow:var(--glass-shadow); -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+}
+:root[data-peach-skin="stealth-imessage"] :is([data-slot="open-peach-chat-header"] a[href="/chat"],[data-slot="peach-composer-trigger"],[data-slot="open-peach-attachment"] button) {
+  width:44px; height:44px; min-width:44px; border-radius:999px!important; color:#3a3a3c!important;
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-chat-header"] { padding-inline:12px; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-chat-header"] a[href="/chat"] { flex:0 0 44px; margin:0; display:flex; align-items:center; justify-content:center; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="message-composer-field"] { border-radius:22px; min-height:44px; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="message-composer-field"] button[type="submit"] {
+  width:44px; min-width:44px; height:44px; min-height:44px; padding:6px; border-radius:999px; background:#007aff content-box; color:#fff;
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="message-composer-field"] button[type="submit"] svg { width:18px; height:18px; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] {
+  position:absolute!important; left:50%; top:50%; transform:translate(-50%,-50%);
+  flex:none!important; height:auto!important; max-width:calc(100% - 136px); margin:0!important; padding:0!important;
+  background:none!important; box-shadow:none!important;
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] [data-slot="card-header"] { flex-direction:column; align-items:center; gap:4px; padding:0; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] [data-slot="avatar"] { width:36px; height:36px; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] [data-slot="card-header"] > :last-child {
+  flex-direction:row; align-items:baseline; gap:6px; max-width:100%; padding:3px 11px; border-radius:999px;
+  background:var(--glass-bg); box-shadow:var(--glass-shadow); -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] [role="heading"] { font-size:13px; line-height:16px; font-weight:600; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-profile"] [data-slot="card-description"] { font-size:12px; line-height:16px; white-space:nowrap; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-action"] { margin-inline-start:auto; margin-inline-end:0; }
+`);
+console.log("Light Stealth parity + grid pill/chip/blur fixes installed.");
