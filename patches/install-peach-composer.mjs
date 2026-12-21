@@ -791,3 +791,94 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 :root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-action"] { margin-inline-start:auto; margin-inline-end:0; }
 `);
 console.log("Light Stealth parity + grid pill/chip/blur fixes installed.");
+
+
+// ── Dec 20: Google Maps for addresses + Light/Dark Stealth composer, header and menu fixes.
+{
+  const msgDir = path.join(chatDir, "messages/message");
+  fs.writeFileSync(path.join(root, "src/lib/peach-maps.ts"), "// Open Peach: street addresses in chat text, and Google Maps links for them.\n// Conservative on purpose: a house number, an optional direction, a few street-name words, then a\n// street suffix (\"1701 SW. 25 th st # 2\"). Everyday sentences like \"5 more mins on the way\" don't match.\nconst SUFFIX = \"(?:st|street|ave|av|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|pl|place|ter|terr|terrace|way|pkwy|parkway|cir|circle|hwy|highway|trl|trail|cswy|causeway|sq|square|row|plaza|plz)\";\nconst DIR = \"(?:north|south|east|west|n\\\\.?\\\\s?e|n\\\\.?\\\\s?w|s\\\\.?\\\\s?e|s\\\\.?\\\\s?w|n|s|e|w)\";\nconst STOP = \"(?:the|a|an|on|in|at|to|my|your|our|his|her|their|for|of|and|or|is|are|be|me|you|i|it|this|that|more|min|mins|minute|minutes|hour|hours|hr|hrs|day|days|way|times?|guys?|ppl|people|bucks?|dollars?)\";\nconst WORD = `(?!${STOP}\\\\b)[a-z0-9][a-z0-9'.]*`;\nconst ADDRESS = new RegExp(\n  `\\\\b\\\\d{1,6}(?:-\\\\d{1,5})?\\\\s+(?:${DIR}\\\\.?\\\\s+)?(?:${WORD}\\\\s+){0,4}?${SUFFIX}\\\\b\\\\.?` +\n    `(?:,?\\\\s*(?:#|apt\\\\.?|unit|ste\\\\.?|suite)\\\\s*[a-z0-9-]+)?` +\n    `(?:,?\\\\s+[a-z][a-z .]{1,30}?,?\\\\s+(?:fl|florida)\\\\b)?(?:,?\\\\s+\\\\d{5})?`,\n  \"i\",\n);\nconst MAP_LINK = /https?:\\/\\/(?:maps\\.apple\\.com|(?:www\\.)?google\\.[a-z.]+\\/maps|maps\\.app\\.goo\\.gl|goo\\.gl\\/maps)\\S*/i;\n\nexport type FoundAddress = { start: number; end: number; text: string };\n\nexport function findAddress(text: string | undefined | null): FoundAddress | null {\n  if (!text) return null;\n  const m = ADDRESS.exec(text);\n  if (!m) return null;\n  const found = m[0].replace(/[\\s,.]+$/, \"\");\n  return { start: m.index, end: m.index + found.length, text: found };\n}\n\nexport function googleMapsUrl(query: string): string {\n  return \"https://www.google.com/maps/search/?api=1&query=\" + encodeURIComponent(query.trim());\n}\n\n/** Google Maps link for a message: its street address, else a maps link's place/coordinates. */\nexport function mapsUrlForText(text: string | undefined | null): string | null {\n  const a = findAddress(text);\n  if (a) return googleMapsUrl(a.text);\n  const link = text ? MAP_LINK.exec(text)?.[0] : undefined;\n  if (!link) return null;\n  try {\n    const u = new URL(link);\n    const coord = u.searchParams.get(\"coordinate\") || u.searchParams.get(\"ll\") || u.searchParams.get(\"q\") || u.searchParams.get(\"query\");\n    return coord ? googleMapsUrl(coord) : link;\n  } catch { return null; }\n}\n");
+  fs.writeFileSync(path.join(root, "src/lib/peach-maps.test.ts"), "import { describe, expect, it } from \"vitest\";\nimport { findAddress, mapsUrlForText } from \"./peach-maps.ts\";\n\ndescribe(\"findAddress\", () => {\n  it.each([\"1701 SW. 25 th st # 2\", \"im at 421 Lakeview Drive Apt 101\", \"come to 2200 N Ocean Blvd, Fort Lauderdale, FL 33305\", \"880 NE 69th St unit 4B\", \"1500 Weston Rd\"])(\"finds %s\", (t) => {\n    expect(findAddress(t)).not.toBeNull();\n  });\n  it.each([\"5 more mins on the way\", \"I have 2 cats\", \"$200 for the night\", \"call me 954 555 1234\", \"its 10 minutes away\", \"3 guys at the place\", \"be there in 20\"])(\"ignores %s\", (t) => {\n    expect(findAddress(t)).toBeNull();\n  });\n  it(\"keeps the unit\", () => expect(findAddress(\"1701 SW. 25 th st # 2\")?.text).toBe(\"1701 SW. 25 th st # 2\"));\n});\n\ndescribe(\"mapsUrlForText\", () => {\n  it(\"searches the address in Google Maps\", () =>\n    expect(mapsUrlForText(\"1701 SW. 25 th st # 2\")).toBe(\"https://www.google.com/maps/search/?api=1&query=1701%20SW.%2025%20th%20st%20%23%202\"));\n  it(\"turns a shared Apple Maps pin into Google Maps coordinates\", () =>\n    expect(mapsUrlForText(\"https://maps.apple.com/place?coordinate=26.171022,-80.1234\")).toBe(\"https://www.google.com/maps/search/?api=1&query=26.171022%2C-80.1234\"));\n  it(\"is null for plain chat\", () => expect(mapsUrlForText(\"wyd\")).toBeNull());\n});\n");
+
+  // Tap an address in a text bubble to open it in Google Maps (single tap; double tap still reacts).
+  const textPath = path.join(msgDir, "TextMessage.svelte");
+  let tm = fs.readFileSync(textPath, "utf8");
+  tm = replaceOnce(tm, 'import MessageBubble from "./MessageBubble.svelte";', `import MessageBubble from "./MessageBubble.svelte";
+	import { findAddress, googleMapsUrl } from "#lib/peach-maps.ts";
+	import { openExternalLink } from "#lib/platform/link-opener.ts";
+	import { singleClick } from "./single-click";`);
+  tm = replaceOnce(tm, '\tlet { message }: { message: TextMessage["body"] } = $props();', `\tlet { message }: { message: TextMessage["body"] } = $props();
+	const place = $derived(findAddress(message.text));
+	function openPlace(event: MouseEvent) {
+		event.preventDefault();
+		if (place) openExternalLink(googleMapsUrl(place.text));
+	}`);
+  tm = replaceOnce(tm, '\t>{message.text}</span\n\t>', `\t>{#if place}{message.text.slice(0, place.start)}<a
+			href={googleMapsUrl(place.text)}
+			data-slot="peach-address-link"
+			onclick={openPlace}
+			{@attach singleClick}
+			class="underline underline-offset-2">{place.text}</a
+		>{message.text.slice(place.end)}{:else}{message.text}{/if}</span
+	>`);
+  fs.writeFileSync(textPath, tm);
+
+  // Long press: "Open in Google Maps" first, whenever the message has an address or a maps link.
+  const menuPath = path.join(msgDir, "MessageContextMenu.svelte");
+  let mm = fs.readFileSync(menuPath, "utf8");
+  mm = replaceOnce(mm, 'import FlagIcon from "phosphor-svelte/lib/FlagIcon";', 'import FlagIcon from "phosphor-svelte/lib/FlagIcon";\n\timport MapPinIcon from "phosphor-svelte/lib/MapPinIcon";\n\timport { mapsUrlForText } from "#lib/peach-maps.ts";\n\timport { openExternalLink } from "#lib/platform/link-opener.ts";');
+  mm = replaceOnce(mm, '\tconst doubleTapTaken = ', '\tconst peachMapsUrl = $derived(mapsUrlForText(textContent));\n\tconst doubleTapTaken = ');
+  mm = replaceOnce(mm, '\t\t{#if onReply}\n', `\t\t{#if peachMapsUrl}
+			<Button
+				variant="ghost"
+				role="menuitem"
+				data-slot="peach-open-google-maps"
+				onclick={() => {
+					const url = peachMapsUrl;
+					props.onClose();
+					if (url) openExternalLink(url);
+				}}
+			>
+				<MapPinIcon />
+				Open in Google Maps
+			</Button>
+		{/if}
+		{#if onReply}
+`);
+  fs.writeFileSync(menuPath, mm);
+
+  // Shared pins open Google Maps on iPhone too.
+  const locPath = path.join(msgDir, "LocationMessage.svelte");
+  let lm = fs.readFileSync(locPath, "utf8");
+  lm = replaceOnce(lm, 'return `https://maps.apple.com/?ll=${message.lat},${message.lon}&q=${message.lat},${message.lon}`;', 'return `https://www.google.com/maps/search/?api=1&query=${message.lat},${message.lon}`;');
+  fs.writeFileSync(locPath, lm);
+  const locTest = path.join(msgDir, "LocationMessage.svelte.test.ts");
+  fs.writeFileSync(locTest, replaceOnce(fs.readFileSync(locTest, "utf8"),
+    '"https://maps.apple.com/?ll=51.507456,-0.127812&q=51.507456,-0.127812"',
+    '"https://www.google.com/maps/search/?api=1&query=51.507456,-0.127812"'));
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Paperclip: an early rule forced it white for the old blue button; on the glass circles that made it invisible. */
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-attachment"] button svg { color:#3a3a3c!important; fill:#3a3a3c!important; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-attachment"] button svg { color:#e9e9ef!important; fill:#e9e9ef!important; }
+
+/* Send: upstream paints composer icons with the muted grey, so the arrow came out grey on blue. */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] svg { color:#fff!important; fill:#fff!important; }
+
+/* Centered contact: the name and distance collapsed to zero width (the empty bubble under the photo). */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] { width:max-content!important; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] [data-slot="card-header"] > :last-child { width:max-content; max-width:min(62vw,260px); }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] :is([role="heading"],[data-slot="card-description"]) { min-width:0; max-width:100%; flex:0 1 auto; }
+
+/* Long-press menu: upstream is always 80% black; Light Stealth gets the light iOS menu. */
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] {
+  background:rgba(242,242,247,.9)!important; color:#000;
+  -webkit-backdrop-filter:blur(28px) saturate(180%); backdrop-filter:blur(28px) saturate(180%);
+  box-shadow:0 0 0 .5px rgba(0,0,0,.08),0 12px 32px rgba(0,0,0,.18);
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] > * { color:#000!important; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] > * + * { border-top:.5px solid rgba(0,0,0,.1); }
+
+/* Keyboard: ask WebKit for the light keyboard in Light Stealth. */
+:root[data-peach-skin="stealth-imessage"] :is(textarea,input) { color-scheme:light; }
+`);
+console.log("Google Maps for addresses + paperclip/send/header/menu fixes installed.");
