@@ -1009,3 +1009,62 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 [data-slot="open-peach-chat-header"] a[href="/chat"][data-pressed] { transform:scale(.9); opacity:.75; }
 `);
 console.log("Instant back button, Albums-first paperclip and notification app link installed.");
+
+// ── Dec 22: send button acts on the touch itself too, with a bigger circle and tap area.
+fs.writeFileSync(path.join(root, "src/lib/peach-send.ts"), `import type { Attachment } from "svelte/attachments";
+
+const SLIDE_OFF_PX = 40;
+
+/** Submits on touch release, so a wobbly tap or a moving keyboard can't lose it. Slide off to cancel. */
+export const instantSubmit: Attachment<HTMLElement> = (node) => {
+	if (!(node instanceof HTMLButtonElement)) return;
+	let start: { id: number; x: number; y: number } | null = null;
+
+	const release = () => {
+		start = null;
+		delete node.dataset.pressed;
+	};
+	const onStart = (event: TouchEvent) => {
+		const touch = event.changedTouches[0];
+		if (!touch || start || node.disabled) return;
+		// Also keeps the text field focused, so the keyboard stays up.
+		event.preventDefault();
+		start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+		node.dataset.pressed = "";
+	};
+	const onEnd = (event: TouchEvent) => {
+		const from = start;
+		const touch = [...event.changedTouches].find(({ identifier }) => identifier === from?.id);
+		if (!from || !touch) return;
+		event.preventDefault();
+		release();
+		if (Math.hypot(touch.clientX - from.x, touch.clientY - from.y) > SLIDE_OFF_PX) return;
+		if (!node.disabled) node.form?.requestSubmit(node);
+	};
+
+	node.addEventListener("touchstart", onStart, { passive: false });
+	node.addEventListener("touchend", onEnd, { passive: false });
+	node.addEventListener("touchcancel", release);
+	return () => {
+		node.removeEventListener("touchstart", onStart);
+		node.removeEventListener("touchend", onEnd);
+		node.removeEventListener("touchcancel", release);
+	};
+};
+`);
+{
+  const submitPath = path.join(dir, "ComposerSubmitButton.svelte");
+  let s = fs.readFileSync(submitPath, "utf8");
+  s = replaceOnce(s, 'import { t } from "#lib/i18n/index.ts";', 'import { t } from "#lib/i18n/index.ts";\n\timport { instantSubmit } from "#lib/peach-send.ts";');
+  s = replaceOnce(s, '\tkeepsSoftKeyboardUp\n', '\tkeepsSoftKeyboardUp\n\t{@attach instantSubmit}\n');
+  fs.writeFileSync(submitPath, s);
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Send: 38px circle (was 32), and the tap area runs past it to the screen edge. It stops short of the sparkle on the left. */
+[data-slot="message-composer-field"] button[type="submit"] { touch-action:none; -webkit-touch-callout:none; }
+[data-slot="message-composer-field"] button[type="submit"]::before { content:""; position:absolute; inset:-10px -16px -14px -2px; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] { padding:3px!important; transition:transform .12s; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] svg { width:21px!important; height:21px!important; }
+[data-slot="message-composer-field"] button[type="submit"][data-pressed] { transform:scale(.88); opacity:.8; }
+`);
+console.log("Instant send button installed.");
