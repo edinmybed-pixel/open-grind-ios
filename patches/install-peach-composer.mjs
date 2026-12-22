@@ -175,6 +175,8 @@ const bulkLogic = `
 	let bulkBusy = $state(false);
 	let bulkMessage = $state("");
 	let bulkCancelled = false;
+	// First tap checks and lists; second tap shares. window.confirm() always answers "no" in the iOS web view.
+	let bulkReview = $state<{ target: number; albums: MyAlbum[] } | null>(null);
 	onDestroy(() => { bulkCancelled = true; });
 	const remainingCandidates = $derived((albums ?? []).filter(album =>
 		album.isShareable && profileId !== null &&
@@ -205,17 +207,19 @@ const bulkLogic = `
 		try {
 			const candidates = [...remainingCandidates];
 			collect(state.messages);
-			// Read every available page. Never assume partial history is complete.
+			// Older history is a bonus check. getAlbumShares() below is what decides if an album is already
+			// shared, so a failed or very long history no longer blocks the whole send.
 			let cursor = state.pageKey;
 			const cursors = new Set<string>();
-			while (cursor !== null) {
-				if (!stillHere()) return;
-				if (cursors.has(cursor) || cursors.size >= 100) throw new Error("Could not verify the entire available history.");
-				cursors.add(cursor);
-				const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
-				collect(page.messages);
-				cursor = page.pageKey;
-			}
+			try {
+				while (cursor !== null && !cursors.has(cursor) && cursors.size < 10) {
+					if (!stillHere()) return;
+					cursors.add(cursor);
+					const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
+					collect(page.messages);
+					cursor = page.pageKey;
+				}
+			} catch (err) { console.error(err); }
 			const review: MyAlbum[] = [];
 			for (const album of candidates) {
 				if (!stillHere()) return;
@@ -227,30 +231,48 @@ const bulkLogic = `
 			}
 			if (!stillHere()) return;
 			if (!review.length) { bulkMessage = "No verified remaining albums." + (skipped ? " Some lookups failed." : ""); return; }
-			const names = review.map(album => "• " + (album.albumName || "Unnamed album")).join("\\n");
-			if (!window.confirm("Share " + review.length + " album(s) with this chat?\\n\\n" + names + "\\n\\nAlready shared and unavailable albums are skipped. Deleted history cannot be checked.")) {
-				bulkMessage = "Cancelled."; return;
-			}
+			bulkReview = { target, albums: review };
+			bulkMessage = review.map(album => album.albumName || "Unnamed album").join(", ") + (skipped ? " (" + skipped + " could not be checked)" : "");
+		} catch (err) {
+			console.error(err);
+			if (stillHere()) bulkMessage = "Could not check your albums. Nothing was shared.";
+		} finally {
+			bulkBusy = false;
+		}
+	}
+	async function confirmShareRemaining() {
+		const pending = bulkReview;
+		const state = conversationState;
+		if (!pending || bulkBusy || selected.size) return;
+		const { target, albums: review } = pending;
+		bulkReview = null;
+		if (profileId !== target) { bulkMessage = ""; return; }
+		bulkBusy = true;
+		const stillHere = () => !bulkCancelled && !state.destroyed && conversationState === state && profileId === target;
+		let sent = 0;
+		let skipped = 0;
+		let failed = 0;
+		let failedInARow = 0;
+		try {
 			for (const album of review) {
 				if (!stillHere()) return;
 				try {
-					collect(state.messages);
-					if (history.has(album.albumId)) { skipped++; continue; }
+					bulkMessage = "Sharing " + (sent + skipped + failed + 1) + " of " + review.length + "...";
 					const { profileIds } = await getAlbumShares(album.albumId);
 					if (!stillHere()) return;
 					if (profileIds.includes(target)) { skipped++; continue; }
 					await shareActions.update({ albumId: album.albumId, profileId: target, shared: true });
-					history.add(album.albumId);
 					sent++;
-				} catch {
-					// An uncertain or failed request must not be retried automatically.
-					skipped++;
-					break;
+					failedInARow = 0;
+				} catch (err) {
+					// Never retry a failed share. One bad album doesn't stop the rest; two in a row does.
+					console.error(err);
+					failed++;
+					failedInARow++;
+					if (failedInARow === 2) break;
 				}
 			}
-			if (stillHere()) bulkMessage = "Shared " + sent + " album(s)." + (skipped ? " " + skipped + " skipped or uncertain; review before retrying." : "") + (sent + skipped < review.length ? " Stopped before completing the batch." : "");
-		} catch {
-			if (stillHere()) bulkMessage = "Could not verify album history. Nothing else was shared.";
+			if (stillHere()) bulkMessage = "Shared " + sent + " of " + review.length + "." + (skipped ? " " + skipped + " already shared." : "") + (failed ? " " + failed + " failed." : "");
 		} finally {
 			bulkBusy = false;
 		}
@@ -258,7 +280,7 @@ const bulkLogic = `
 `;
 albumSource = replaceOnce(albumSource, 'import { getMyAlbums } from "#lib/api/messaging/albums.ts";', 'import { onDestroy } from "svelte";\n\timport { getMyAlbums, getAlbumShares } from "#lib/api/messaging/albums.ts";\n\timport { getConversation } from "../../../messages";');
 albumSource = replaceOnce(albumSource, 'const locked = $derived(pendingUnshares > 0);', 'const locked = $derived(pendingUnshares > 0 || bulkBusy);');
-albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void shareRemaining()}>{bulkBusy ? "Checking or sharing..." : "Share remaining (" + remainingCandidates.length + ")"}</button>\n\t<p class="mt-1 text-center text-xs text-muted-foreground">Review before sharing. Skips albums already shared.</p>\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
+albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void (bulkReview ? confirmShareRemaining() : shareRemaining())}>{bulkBusy ? "Working..." : bulkReview ? "Send " + bulkReview.albums.length + " now" : "Send all albums (" + remainingCandidates.length + ")"}</button>\n\t{#if bulkReview && !bulkBusy}<button type="button" class="mt-1 min-h-11 w-full text-sm text-muted-foreground" onclick={() => { bulkReview = null; bulkMessage = ""; }}>Cancel</button>{/if}\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
 fs.writeFileSync(albumsTab, albumSource);
 console.log("Peach bulk album review installed.");
 
@@ -882,3 +904,108 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 :root[data-peach-skin="stealth-imessage"] :is(textarea,input) { color-scheme:light; }
 `);
 console.log("Google Maps for addresses + paperclip/send/header/menu fixes installed.");
+
+
+// ── Dec 22: back button that always takes the tap, Albums first under the paperclip, notification app link.
+// The back circle sits in the iOS swipe-back zone: a tap with a slight sideways wobble started a swipe that
+// cancelled itself and took the tap with it. touch-action:none tells the app's swipe code to leave it alone,
+// and the button acts on the touch itself instead of waiting for a click.
+fs.writeFileSync(path.join(root, "src/lib/peach-back.ts"), `import { goto } from "$app/navigation";
+import { navigating } from "$app/state";
+import type { Attachment } from "svelte/attachments";
+
+import { goBack } from "#lib/util/history.ts";
+
+const REPEAT_MS = 350;
+const RETRY_WINDOW_MS = 4000;
+const SLOW_NAVIGATION_MS = 1500;
+const SLIDE_OFF_PX = 70;
+
+export function instantBack(parent: string): Attachment<HTMLElement> {
+	return (node) => {
+		let start: { id: number; x: number; y: number } | null = null;
+		let firstAt = Number.NEGATIVE_INFINITY;
+		let lastAt = Number.NEGATIVE_INFINITY;
+
+		const go = () => {
+			const now = performance.now();
+			if (!location.pathname.startsWith(parent + "/")) return;
+			if (now - lastAt < REPEAT_MS) return;
+			lastAt = now;
+			if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+			if (now - firstAt > RETRY_WINDOW_MS) {
+				firstAt = now;
+				goBack({ fallback: parent });
+				return;
+			}
+			// Tapped again and still here: skip history and go straight to the inbox.
+			if (navigating.type !== null && now - firstAt < SLOW_NAVIGATION_MS) return;
+			void goto(parent, { replace: true });
+		};
+
+		const release = () => {
+			start = null;
+			delete node.dataset.pressed;
+		};
+		const onStart = (event: TouchEvent) => {
+			const touch = event.changedTouches[0];
+			if (!touch || start) return;
+			event.preventDefault();
+			start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+			node.dataset.pressed = "";
+		};
+		const onEnd = (event: TouchEvent) => {
+			const from = start;
+			const touch = [...event.changedTouches].find(({ identifier }) => identifier === from?.id);
+			if (!from || !touch) return;
+			event.preventDefault();
+			release();
+			const dx = touch.clientX - from.x;
+			const dy = touch.clientY - from.y;
+			if (dx < -SLIDE_OFF_PX || Math.abs(dy) > SLIDE_OFF_PX) return;
+			go();
+		};
+
+		node.addEventListener("touchstart", onStart, { passive: false });
+		node.addEventListener("touchend", onEnd, { passive: false });
+		node.addEventListener("touchcancel", release);
+		return () => {
+			node.removeEventListener("touchstart", onStart);
+			node.removeEventListener("touchend", onEnd);
+			node.removeEventListener("touchcancel", release);
+		};
+	};
+}
+`);
+{
+  let n = fs.readFileSync(navPath, "utf8");
+  n = replaceOnce(n, 'import { topChrome } from "#lib/util/screen-chrome.svelte.ts";', 'import { instantBack } from "#lib/peach-back.ts";\n\timport { topChrome } from "#lib/util/screen-chrome.svelte.ts";');
+  n = replaceOnce(n, '\t\tclass="-me-2 flex h-full w-19 items-center justify-center rounded-full -outline-offset-2"\n\t>', '\t\tclass="-me-2 flex h-full w-19 items-center justify-center rounded-full -outline-offset-2"\n\t\t{@attach instantBack("/chat")}\n\t>');
+  fs.writeFileSync(navPath, n);
+
+  // Paperclip: Albums is the first tab and the one that opens; Media is second.
+  const menuPath = path.join(dir, "attachments/ComposerAttachmentsMenu.svelte");
+  let m = fs.readFileSync(menuPath, "utf8");
+  m = replaceOnce(m, 'let selectedTab = $state<Tab>("media");', 'let selectedTab = $state<Tab>("albums");');
+  const tabMarkup = (value) => {
+    const found = m.match(new RegExp(`\\t\\t\\t<MediaSheetTab value="${value}">[\\s\\S]*?</MediaSheetTab>\\n`));
+    if (!found) throw new Error("Unexpected upstream source: attachment tab " + value);
+    return found[0];
+  };
+  const mediaTab = tabMarkup("media"), albumsTabMarkup = tabMarkup("albums");
+  m = replaceOnce(m, mediaTab + albumsTabMarkup, albumsTabMarkup + mediaTab);
+  fs.writeFileSync(menuPath, m);
+
+  // Sideloaded copies get notifications through the free companion app: link straight to its install page.
+  peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/app/notifications/HelperFastModeSetting.svelte", '"https://opengrind.org/guides/notifications#ios"', '"https://testflight.apple.com/join/8buEYddV"');
+  peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/app/notifications/HelperFastModeSetting.svelte", '{t("common.actions.learnMore")}', 'Get it on TestFlight');
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Back: 48px circle, and the tap area reaches the screen corner and past the circle on every side. */
+[data-slot="open-peach-chat-header"] a[href="/chat"] { position:relative; touch-action:none; -webkit-touch-callout:none; -webkit-user-drag:none; }
+[data-slot="open-peach-chat-header"] a[href="/chat"]::before { content:""; position:absolute; inset:-40px -28px -18px -14px; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-chat-header"] a[href="/chat"] { flex:0 0 48px!important; width:48px!important; min-width:48px!important; height:48px!important; transition:transform .12s; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-chat-header"] a[href="/chat"] svg { width:26px!important; height:26px!important; }
+[data-slot="open-peach-chat-header"] a[href="/chat"][data-pressed] { transform:scale(.9); opacity:.75; }
+`);
+console.log("Instant back button, Albums-first paperclip and notification app link installed.");
