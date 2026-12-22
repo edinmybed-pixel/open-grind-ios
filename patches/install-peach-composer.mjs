@@ -1068,3 +1068,142 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 [data-slot="message-composer-field"] button[type="submit"][data-pressed] { transform:scale(.88); opacity:.8; }
 `);
 console.log("Instant send button installed.");
+
+// ── Dec 22: ✦ over typed text, times only after a gap, Sniffies screen, light keyboard.
+// 1) ✦ with text already typed: window.confirm() never shows in the iOS web view, so it silently did nothing.
+//    Now the draft goes in and an Undo brings the typed text back.
+{
+  let b = fs.readFileSync(buttonPath, "utf8");
+  b = replaceOnce(b, '  import { onDestroy } from "svelte";', '  import { onDestroy } from "svelte";\n  import { toast } from "svelte-sonner";');
+  b = replaceOnce(b, '    if (oldDraft.trim() && !window.confirm("Replace your existing draft with a Peach suggestion?")) return;\n', '');
+  b = replaceOnce(b, 'if (reply) { generatedDraft = reply; onDraft(reply); }', `if (reply) {
+        generatedDraft = reply; onDraft(reply);
+        if (oldDraft.trim()) toast("Peach replaced what you typed", { duration: 8000, action: { label: "Undo", onClick: () => { if (!destroyed && draft === reply) onDraft(oldDraft); } } });
+      }`);
+  fs.writeFileSync(buttonPath, b);
+
+  // 2) A time shows on the newest message, before a 15 minute gap, at the end of a day, and on anything unsent.
+  const listPath = path.join(chatDir, "messages/MessagesList.svelte");
+  let l = fs.readFileSync(listPath, "utf8");
+  l = replaceOnce(l, '{#each chronological as message (message.messageId)}\n', `{#each chronological as message, position (message.messageId)}
+		{@const nextMessage = chronological[position + 1]}
+		{@const showTime =
+			nextMessage === undefined ||
+			message.status !== "sent" ||
+			nextMessage.timestamp - message.timestamp >= 15 * 60 * 1000 ||
+			layoutByMessageId.get(nextMessage.messageId)?.dayStart !== undefined}
+`);
+  l = replaceOnce(l, '\t\t\t{dayStart}\n\t\t\tstatus={message.status}', '\t\t\t{dayStart}\n\t\t\t{showTime}\n\t\t\tstatus={message.status}');
+  fs.writeFileSync(listPath, l);
+  const messagePath = path.join(chatDir, "messages/message/Message.svelte");
+  let m = fs.readFileSync(messagePath, "utf8");
+  m = replaceOnce(m, '\t\tdayStart,\n\t\tstatus,', '\t\tdayStart,\n\t\tshowTime = true,\n\t\tstatus,');
+  m = replaceOnce(m, '\t\tdayStart?: number;\n\t\tstatus?:', '\t\tdayStart?: number;\n\t\tshowTime?: boolean;\n\t\tstatus?:');
+  m = replaceOnce(m, '\t\t\tclass={[\n\t\t\t\t"mx-3 mt-0.5 text-xs text-muted-foreground",\n\t\t\t\t{ "text-right": isOut },\n\t\t\t]}', '\t\t\tclass={showTime\n\t\t\t\t? ["mx-3 mt-0.5 text-xs text-muted-foreground", { "text-right": isOut }]\n\t\t\t\t: "sr-only"}');
+  fs.writeFileSync(messagePath, m);
+
+  // 3) Native side: Sniffies screen (own web view, Peach in an isolated script world) and light/dark chrome.
+  fs.copyFileSync(new URL("./peach_native.rs", import.meta.url), path.join(root, "src-tauri/src/peach_native.rs"));
+  peachPatch("src-tauri/src/lib.rs", 'mod photo;\n', '#[cfg(target_os = "ios")]\nmod peach_native;\nmod photo;\n');
+  peachPatch("src-tauri/src/lib.rs", '            system_gestures::back_swipe::set_back_swipe_armed,\n', `            system_gestures::back_swipe::set_back_swipe_armed,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_show,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_open,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_light_interface,
+`);
+  // Without this key iOS kills the app when a page offers "Take Photo".
+  peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Open Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
+  fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
+import { toast } from "svelte-sonner";
+
+import { loadPeachSettings } from "#lib/peach-settings.ts";
+import { currentPlatform } from "#lib/platform/os.ts";
+
+const PEACH_SCRIPT = "https://peach-shadow-updates.vercel.app/peach/peach.user.js";
+const SCRIPT_TIMEOUT_MS = 15_000;
+
+let opening = false;
+
+async function peachScript(): Promise<string | null> {
+	try {
+		const response = await fetch(PEACH_SCRIPT, { credentials: "omit", signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS) });
+		const source = response.ok ? await response.text() : "";
+		return source.includes("==UserScript==") ? source : null;
+	} catch (error) {
+		console.error(error);
+		return null;
+	}
+}
+
+async function peachToken(): Promise<string | null> {
+	try {
+		return (await loadPeachSettings()).config?.token ?? null;
+	} catch (error) {
+		console.error(error);
+		return null;
+	}
+}
+
+export async function openSniffies(): Promise<void> {
+	if (opening || currentPlatform() !== "ios") return;
+	opening = true;
+	const waiting = "peach-sniffies";
+	try {
+		if (await invoke<boolean>("peach_sniffies_show")) return;
+		toast.loading("Opening Sniffies with Peach", { id: waiting });
+		const [script, token] = await Promise.all([peachScript(), peachToken()]);
+		await invoke("peach_sniffies_open", { script, token });
+		toast.dismiss(waiting);
+		if (script === null) toast.error("Peach didn't load, so this is plain Sniffies. Close Open Peach fully and try again.");
+	} catch (error) {
+		console.error(error);
+		toast.error("Couldn't open Sniffies: " + String(error), { id: waiting });
+	} finally {
+		opening = false;
+	}
+}
+`);
+  const barPath = path.join(root, "src/lib/components/shared/NavBar.svelte");
+  let n = fs.readFileSync(barPath, "utf8");
+  n = replaceOnce(n, '\timport FireIcon from "phosphor-svelte/lib/FireIcon";', '\timport FireIcon from "phosphor-svelte/lib/FireIcon";\n\timport MapTrifoldIcon from "phosphor-svelte/lib/MapTrifoldIcon";');
+  n = replaceOnce(n, '\timport { softKeyboardShrinksPage }', '\timport { openSniffies } from "#lib/peach-sniffies.ts";\n\timport { softKeyboardShrinksPage }');
+  n = replaceOnce(n, '"interest", "inbox", "me"] as const', '"interest", "inbox", "sniffies", "me"] as const');
+  n = replaceOnce(n, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
+				{/if}
+			</a>
+`, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
+				{/if}
+			</a>
+			<a
+				href="https://sniffies.com/"
+				data-slot="peach-sniffies-tab"
+				data-active={false}
+				onclick={(event) => {
+					event.preventDefault();
+					void openSniffies();
+				}}
+				{@attach tabs.item("sniffies")}
+			>
+				<MapTrifoldIcon weight="fill" />
+				{@render label("Sniffies")}
+			</a>
+`);
+  fs.writeFileSync(barPath, n);
+
+  // 4) Light Stealth: light keyboard and dark status bar text, from the system rather than CSS.
+  let a = fs.readFileSync(path.join(root, "src/lib/peach-appearance.ts"), "utf8");
+  a = replaceOnce(a, 'document.documentElement.dataset.peachSkin=skin;', 'document.documentElement.dataset.peachSkin=skin; matchNativeChrome(skin);');
+  a = `import { invoke } from "@tauri-apps/api/core";
+import { currentPlatform } from "#lib/platform/os.ts";
+function matchNativeChrome(skin: PeachSkinId) {
+	try {
+		if (currentPlatform() !== "ios") return;
+		void invoke("peach_light_interface", { light: skin === "stealth-imessage" }).catch(console.error);
+	} catch (error) { console.error(error); }
+}
+` + a;
+  fs.writeFileSync(path.join(root, "src/lib/peach-appearance.ts"), a);
+}
+console.log("Peach Undo, gap-only times, Sniffies screen and light keyboard installed.");
