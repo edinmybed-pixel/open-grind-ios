@@ -175,6 +175,8 @@ const bulkLogic = `
 	let bulkBusy = $state(false);
 	let bulkMessage = $state("");
 	let bulkCancelled = false;
+	// First tap checks and lists; second tap shares. window.confirm() always answers "no" in the iOS web view.
+	let bulkReview = $state<{ target: number; albums: MyAlbum[] } | null>(null);
 	onDestroy(() => { bulkCancelled = true; });
 	const remainingCandidates = $derived((albums ?? []).filter(album =>
 		album.isShareable && profileId !== null &&
@@ -205,17 +207,19 @@ const bulkLogic = `
 		try {
 			const candidates = [...remainingCandidates];
 			collect(state.messages);
-			// Read every available page. Never assume partial history is complete.
+			// Older history is a bonus check. getAlbumShares() below is what decides if an album is already
+			// shared, so a failed or very long history no longer blocks the whole send.
 			let cursor = state.pageKey;
 			const cursors = new Set<string>();
-			while (cursor !== null) {
-				if (!stillHere()) return;
-				if (cursors.has(cursor) || cursors.size >= 100) throw new Error("Could not verify the entire available history.");
-				cursors.add(cursor);
-				const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
-				collect(page.messages);
-				cursor = page.pageKey;
-			}
+			try {
+				while (cursor !== null && !cursors.has(cursor) && cursors.size < 10) {
+					if (!stillHere()) return;
+					cursors.add(cursor);
+					const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
+					collect(page.messages);
+					cursor = page.pageKey;
+				}
+			} catch (err) { console.error(err); }
 			const review: MyAlbum[] = [];
 			for (const album of candidates) {
 				if (!stillHere()) return;
@@ -227,30 +231,48 @@ const bulkLogic = `
 			}
 			if (!stillHere()) return;
 			if (!review.length) { bulkMessage = "No verified remaining albums." + (skipped ? " Some lookups failed." : ""); return; }
-			const names = review.map(album => "• " + (album.albumName || "Unnamed album")).join("\\n");
-			if (!window.confirm("Share " + review.length + " album(s) with this chat?\\n\\n" + names + "\\n\\nAlready shared and unavailable albums are skipped. Deleted history cannot be checked.")) {
-				bulkMessage = "Cancelled."; return;
-			}
+			bulkReview = { target, albums: review };
+			bulkMessage = review.map(album => album.albumName || "Unnamed album").join(", ") + (skipped ? " (" + skipped + " could not be checked)" : "");
+		} catch (err) {
+			console.error(err);
+			if (stillHere()) bulkMessage = "Could not check your albums. Nothing was shared.";
+		} finally {
+			bulkBusy = false;
+		}
+	}
+	async function confirmShareRemaining() {
+		const pending = bulkReview;
+		const state = conversationState;
+		if (!pending || bulkBusy || selected.size) return;
+		const { target, albums: review } = pending;
+		bulkReview = null;
+		if (profileId !== target) { bulkMessage = ""; return; }
+		bulkBusy = true;
+		const stillHere = () => !bulkCancelled && !state.destroyed && conversationState === state && profileId === target;
+		let sent = 0;
+		let skipped = 0;
+		let failed = 0;
+		let failedInARow = 0;
+		try {
 			for (const album of review) {
 				if (!stillHere()) return;
 				try {
-					collect(state.messages);
-					if (history.has(album.albumId)) { skipped++; continue; }
+					bulkMessage = "Sharing " + (sent + skipped + failed + 1) + " of " + review.length + "...";
 					const { profileIds } = await getAlbumShares(album.albumId);
 					if (!stillHere()) return;
 					if (profileIds.includes(target)) { skipped++; continue; }
 					await shareActions.update({ albumId: album.albumId, profileId: target, shared: true });
-					history.add(album.albumId);
 					sent++;
-				} catch {
-					// An uncertain or failed request must not be retried automatically.
-					skipped++;
-					break;
+					failedInARow = 0;
+				} catch (err) {
+					// Never retry a failed share. One bad album doesn't stop the rest; two in a row does.
+					console.error(err);
+					failed++;
+					failedInARow++;
+					if (failedInARow === 2) break;
 				}
 			}
-			if (stillHere()) bulkMessage = "Shared " + sent + " album(s)." + (skipped ? " " + skipped + " skipped or uncertain; review before retrying." : "") + (sent + skipped < review.length ? " Stopped before completing the batch." : "");
-		} catch {
-			if (stillHere()) bulkMessage = "Could not verify album history. Nothing else was shared.";
+			if (stillHere()) bulkMessage = "Shared " + sent + " of " + review.length + "." + (skipped ? " " + skipped + " already shared." : "") + (failed ? " " + failed + " failed." : "");
 		} finally {
 			bulkBusy = false;
 		}
@@ -258,7 +280,7 @@ const bulkLogic = `
 `;
 albumSource = replaceOnce(albumSource, 'import { getMyAlbums } from "#lib/api/messaging/albums.ts";', 'import { onDestroy } from "svelte";\n\timport { getMyAlbums, getAlbumShares } from "#lib/api/messaging/albums.ts";\n\timport { getConversation } from "../../../messages";');
 albumSource = replaceOnce(albumSource, 'const locked = $derived(pendingUnshares > 0);', 'const locked = $derived(pendingUnshares > 0 || bulkBusy);');
-albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void shareRemaining()}>{bulkBusy ? "Checking or sharing..." : "Share remaining (" + remainingCandidates.length + ")"}</button>\n\t<p class="mt-1 text-center text-xs text-muted-foreground">Review before sharing. Skips albums already shared.</p>\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
+albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void (bulkReview ? confirmShareRemaining() : shareRemaining())}>{bulkBusy ? "Working..." : bulkReview ? "Send " + bulkReview.albums.length + " now" : "Send all albums (" + remainingCandidates.length + ")"}</button>\n\t{#if bulkReview && !bulkBusy}<button type="button" class="mt-1 min-h-11 w-full text-sm text-muted-foreground" onclick={() => { bulkReview = null; bulkMessage = ""; }}>Cancel</button>{/if}\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
 fs.writeFileSync(albumsTab, albumSource);
 console.log("Peach bulk album review installed.");
 
@@ -791,3 +813,397 @@ fs.appendFileSync(path.join(root, "src/layout.css"), `
 :root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-header-action"] { margin-inline-start:auto; margin-inline-end:0; }
 `);
 console.log("Light Stealth parity + grid pill/chip/blur fixes installed.");
+
+
+// ── Dec 20: Google Maps for addresses + Light/Dark Stealth composer, header and menu fixes.
+{
+  const msgDir = path.join(chatDir, "messages/message");
+  fs.writeFileSync(path.join(root, "src/lib/peach-maps.ts"), "// Open Peach: street addresses in chat text, and Google Maps links for them.\n// Conservative on purpose: a house number, an optional direction, a few street-name words, then a\n// street suffix (\"1701 SW. 25 th st # 2\"). Everyday sentences like \"5 more mins on the way\" don't match.\nconst SUFFIX = \"(?:st|street|ave|av|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|pl|place|ter|terr|terrace|way|pkwy|parkway|cir|circle|hwy|highway|trl|trail|cswy|causeway|sq|square|row|plaza|plz)\";\nconst DIR = \"(?:north|south|east|west|n\\\\.?\\\\s?e|n\\\\.?\\\\s?w|s\\\\.?\\\\s?e|s\\\\.?\\\\s?w|n|s|e|w)\";\nconst STOP = \"(?:the|a|an|on|in|at|to|my|your|our|his|her|their|for|of|and|or|is|are|be|me|you|i|it|this|that|more|min|mins|minute|minutes|hour|hours|hr|hrs|day|days|way|times?|guys?|ppl|people|bucks?|dollars?)\";\nconst WORD = `(?!${STOP}\\\\b)[a-z0-9][a-z0-9'.]*`;\nconst ADDRESS = new RegExp(\n  `\\\\b\\\\d{1,6}(?:-\\\\d{1,5})?\\\\s+(?:${DIR}\\\\.?\\\\s+)?(?:${WORD}\\\\s+){0,4}?${SUFFIX}\\\\b\\\\.?` +\n    `(?:,?\\\\s*(?:#|apt\\\\.?|unit|ste\\\\.?|suite)\\\\s*[a-z0-9-]+)?` +\n    `(?:,?\\\\s+[a-z][a-z .]{1,30}?,?\\\\s+(?:fl|florida)\\\\b)?(?:,?\\\\s+\\\\d{5})?`,\n  \"i\",\n);\nconst MAP_LINK = /https?:\\/\\/(?:maps\\.apple\\.com|(?:www\\.)?google\\.[a-z.]+\\/maps|maps\\.app\\.goo\\.gl|goo\\.gl\\/maps)\\S*/i;\n\nexport type FoundAddress = { start: number; end: number; text: string };\n\nexport function findAddress(text: string | undefined | null): FoundAddress | null {\n  if (!text) return null;\n  const m = ADDRESS.exec(text);\n  if (!m) return null;\n  const found = m[0].replace(/[\\s,.]+$/, \"\");\n  return { start: m.index, end: m.index + found.length, text: found };\n}\n\nexport function googleMapsUrl(query: string): string {\n  return \"https://www.google.com/maps/search/?api=1&query=\" + encodeURIComponent(query.trim());\n}\n\n/** Google Maps link for a message: its street address, else a maps link's place/coordinates. */\nexport function mapsUrlForText(text: string | undefined | null): string | null {\n  const a = findAddress(text);\n  if (a) return googleMapsUrl(a.text);\n  const link = text ? MAP_LINK.exec(text)?.[0] : undefined;\n  if (!link) return null;\n  try {\n    const u = new URL(link);\n    const coord = u.searchParams.get(\"coordinate\") || u.searchParams.get(\"ll\") || u.searchParams.get(\"q\") || u.searchParams.get(\"query\");\n    return coord ? googleMapsUrl(coord) : link;\n  } catch { return null; }\n}\n");
+  fs.writeFileSync(path.join(root, "src/lib/peach-maps.test.ts"), "import { describe, expect, it } from \"vitest\";\nimport { findAddress, mapsUrlForText } from \"./peach-maps.ts\";\n\ndescribe(\"findAddress\", () => {\n  it.each([\"1701 SW. 25 th st # 2\", \"im at 421 Lakeview Drive Apt 101\", \"come to 2200 N Ocean Blvd, Fort Lauderdale, FL 33305\", \"880 NE 69th St unit 4B\", \"1500 Weston Rd\"])(\"finds %s\", (t) => {\n    expect(findAddress(t)).not.toBeNull();\n  });\n  it.each([\"5 more mins on the way\", \"I have 2 cats\", \"$200 for the night\", \"call me 954 555 1234\", \"its 10 minutes away\", \"3 guys at the place\", \"be there in 20\"])(\"ignores %s\", (t) => {\n    expect(findAddress(t)).toBeNull();\n  });\n  it(\"keeps the unit\", () => expect(findAddress(\"1701 SW. 25 th st # 2\")?.text).toBe(\"1701 SW. 25 th st # 2\"));\n});\n\ndescribe(\"mapsUrlForText\", () => {\n  it(\"searches the address in Google Maps\", () =>\n    expect(mapsUrlForText(\"1701 SW. 25 th st # 2\")).toBe(\"https://www.google.com/maps/search/?api=1&query=1701%20SW.%2025%20th%20st%20%23%202\"));\n  it(\"turns a shared Apple Maps pin into Google Maps coordinates\", () =>\n    expect(mapsUrlForText(\"https://maps.apple.com/place?coordinate=26.171022,-80.1234\")).toBe(\"https://www.google.com/maps/search/?api=1&query=26.171022%2C-80.1234\"));\n  it(\"is null for plain chat\", () => expect(mapsUrlForText(\"wyd\")).toBeNull());\n});\n");
+
+  // Tap an address in a text bubble to open it in Google Maps (single tap; double tap still reacts).
+  const textPath = path.join(msgDir, "TextMessage.svelte");
+  let tm = fs.readFileSync(textPath, "utf8");
+  tm = replaceOnce(tm, 'import MessageBubble from "./MessageBubble.svelte";', `import MessageBubble from "./MessageBubble.svelte";
+	import { findAddress, googleMapsUrl } from "#lib/peach-maps.ts";
+	import { openExternalLink } from "#lib/platform/link-opener.ts";
+	import { singleClick } from "./single-click";`);
+  tm = replaceOnce(tm, '\tlet { message }: { message: TextMessage["body"] } = $props();', `\tlet { message }: { message: TextMessage["body"] } = $props();
+	const place = $derived(findAddress(message.text));
+	function openPlace(event: MouseEvent) {
+		event.preventDefault();
+		if (place) openExternalLink(googleMapsUrl(place.text));
+	}`);
+  tm = replaceOnce(tm, '\t>{message.text}</span\n\t>', `\t>{#if place}{message.text.slice(0, place.start)}<a
+			href={googleMapsUrl(place.text)}
+			data-slot="peach-address-link"
+			onclick={openPlace}
+			{@attach singleClick}
+			class="underline underline-offset-2">{place.text}</a
+		>{message.text.slice(place.end)}{:else}{message.text}{/if}</span
+	>`);
+  fs.writeFileSync(textPath, tm);
+
+  // Long press: "Open in Google Maps" first, whenever the message has an address or a maps link.
+  const menuPath = path.join(msgDir, "MessageContextMenu.svelte");
+  let mm = fs.readFileSync(menuPath, "utf8");
+  mm = replaceOnce(mm, 'import FlagIcon from "phosphor-svelte/lib/FlagIcon";', 'import FlagIcon from "phosphor-svelte/lib/FlagIcon";\n\timport MapPinIcon from "phosphor-svelte/lib/MapPinIcon";\n\timport { mapsUrlForText } from "#lib/peach-maps.ts";\n\timport { openExternalLink } from "#lib/platform/link-opener.ts";');
+  mm = replaceOnce(mm, '\tconst doubleTapTaken = ', '\tconst peachMapsUrl = $derived(mapsUrlForText(textContent));\n\tconst doubleTapTaken = ');
+  mm = replaceOnce(mm, '\t\t{#if onReply}\n', `\t\t{#if peachMapsUrl}
+			<Button
+				variant="ghost"
+				role="menuitem"
+				data-slot="peach-open-google-maps"
+				onclick={() => {
+					const url = peachMapsUrl;
+					props.onClose();
+					if (url) openExternalLink(url);
+				}}
+			>
+				<MapPinIcon />
+				Open in Google Maps
+			</Button>
+		{/if}
+		{#if onReply}
+`);
+  fs.writeFileSync(menuPath, mm);
+
+  // Shared pins open Google Maps on iPhone too.
+  const locPath = path.join(msgDir, "LocationMessage.svelte");
+  let lm = fs.readFileSync(locPath, "utf8");
+  lm = replaceOnce(lm, 'return `https://maps.apple.com/?ll=${message.lat},${message.lon}&q=${message.lat},${message.lon}`;', 'return `https://www.google.com/maps/search/?api=1&query=${message.lat},${message.lon}`;');
+  fs.writeFileSync(locPath, lm);
+  const locTest = path.join(msgDir, "LocationMessage.svelte.test.ts");
+  fs.writeFileSync(locTest, replaceOnce(fs.readFileSync(locTest, "utf8"),
+    '"https://maps.apple.com/?ll=51.507456,-0.127812&q=51.507456,-0.127812"',
+    '"https://www.google.com/maps/search/?api=1&query=51.507456,-0.127812"'));
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Paperclip: an early rule forced it white for the old blue button; on the glass circles that made it invisible. */
+:root[data-peach-skin="stealth-imessage"] [data-slot="open-peach-attachment"] button svg { color:#3a3a3c!important; fill:#3a3a3c!important; }
+:root[data-peach-skin="dark-stealth"] [data-slot="open-peach-attachment"] button svg { color:#e9e9ef!important; fill:#e9e9ef!important; }
+
+/* Send: upstream paints composer icons with the muted grey, so the arrow came out grey on blue. */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] svg { color:#fff!important; fill:#fff!important; }
+
+/* Centered contact: the name and distance collapsed to zero width (the empty bubble under the photo). */
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] { width:max-content!important; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] [data-slot="card-header"] > :last-child { width:max-content; max-width:min(62vw,260px); }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-header-profile"] :is([role="heading"],[data-slot="card-description"]) { min-width:0; max-width:100%; flex:0 1 auto; }
+
+/* Long-press menu: upstream is always 80% black; Light Stealth gets the light iOS menu. */
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] {
+  background:rgba(242,242,247,.9)!important; color:#000;
+  -webkit-backdrop-filter:blur(28px) saturate(180%); backdrop-filter:blur(28px) saturate(180%);
+  box-shadow:0 0 0 .5px rgba(0,0,0,.08),0 12px 32px rgba(0,0,0,.18);
+}
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] > * { color:#000!important; }
+:root[data-peach-skin="stealth-imessage"] [data-slot="context-menu-panel"] > * + * { border-top:.5px solid rgba(0,0,0,.1); }
+
+/* Keyboard: ask WebKit for the light keyboard in Light Stealth. */
+:root[data-peach-skin="stealth-imessage"] :is(textarea,input) { color-scheme:light; }
+`);
+console.log("Google Maps for addresses + paperclip/send/header/menu fixes installed.");
+
+
+// ── Dec 22: back button that always takes the tap, Albums first under the paperclip, notification app link.
+// The back circle sits in the iOS swipe-back zone: a tap with a slight sideways wobble started a swipe that
+// cancelled itself and took the tap with it. touch-action:none tells the app's swipe code to leave it alone,
+// and the button acts on the touch itself instead of waiting for a click.
+fs.writeFileSync(path.join(root, "src/lib/peach-back.ts"), `import { goto } from "$app/navigation";
+import { navigating } from "$app/state";
+import type { Attachment } from "svelte/attachments";
+
+import { goBack } from "#lib/util/history.ts";
+
+const REPEAT_MS = 350;
+const RETRY_WINDOW_MS = 4000;
+const SLOW_NAVIGATION_MS = 1500;
+const SLIDE_OFF_PX = 70;
+
+export function instantBack(parent: string): Attachment<HTMLElement> {
+	return (node) => {
+		let start: { id: number; x: number; y: number } | null = null;
+		let firstAt = Number.NEGATIVE_INFINITY;
+		let lastAt = Number.NEGATIVE_INFINITY;
+
+		const go = () => {
+			const now = performance.now();
+			if (!location.pathname.startsWith(parent + "/")) return;
+			if (now - lastAt < REPEAT_MS) return;
+			lastAt = now;
+			if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+			if (now - firstAt > RETRY_WINDOW_MS) {
+				firstAt = now;
+				goBack({ fallback: parent });
+				return;
+			}
+			// Tapped again and still here: skip history and go straight to the inbox.
+			if (navigating.type !== null && now - firstAt < SLOW_NAVIGATION_MS) return;
+			void goto(parent, { replace: true });
+		};
+
+		const release = () => {
+			start = null;
+			delete node.dataset.pressed;
+		};
+		const onStart = (event: TouchEvent) => {
+			const touch = event.changedTouches[0];
+			if (!touch || start) return;
+			event.preventDefault();
+			start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+			node.dataset.pressed = "";
+		};
+		const onEnd = (event: TouchEvent) => {
+			const from = start;
+			const touch = [...event.changedTouches].find(({ identifier }) => identifier === from?.id);
+			if (!from || !touch) return;
+			event.preventDefault();
+			release();
+			const dx = touch.clientX - from.x;
+			const dy = touch.clientY - from.y;
+			if (dx < -SLIDE_OFF_PX || Math.abs(dy) > SLIDE_OFF_PX) return;
+			go();
+		};
+
+		node.addEventListener("touchstart", onStart, { passive: false });
+		node.addEventListener("touchend", onEnd, { passive: false });
+		node.addEventListener("touchcancel", release);
+		return () => {
+			node.removeEventListener("touchstart", onStart);
+			node.removeEventListener("touchend", onEnd);
+			node.removeEventListener("touchcancel", release);
+		};
+	};
+}
+`);
+{
+  let n = fs.readFileSync(navPath, "utf8");
+  n = replaceOnce(n, 'import { topChrome } from "#lib/util/screen-chrome.svelte.ts";', 'import { instantBack } from "#lib/peach-back.ts";\n\timport { topChrome } from "#lib/util/screen-chrome.svelte.ts";');
+  n = replaceOnce(n, '\t\tclass="-me-2 flex h-full w-19 items-center justify-center rounded-full -outline-offset-2"\n\t>', '\t\tclass="-me-2 flex h-full w-19 items-center justify-center rounded-full -outline-offset-2"\n\t\t{@attach instantBack("/chat")}\n\t>');
+  fs.writeFileSync(navPath, n);
+
+  // Paperclip: Albums is the first tab and the one that opens; Media is second.
+  const menuPath = path.join(dir, "attachments/ComposerAttachmentsMenu.svelte");
+  let m = fs.readFileSync(menuPath, "utf8");
+  m = replaceOnce(m, 'let selectedTab = $state<Tab>("media");', 'let selectedTab = $state<Tab>("albums");');
+  const tabMarkup = (value) => {
+    const found = m.match(new RegExp(`\\t\\t\\t<MediaSheetTab value="${value}">[\\s\\S]*?</MediaSheetTab>\\n`));
+    if (!found) throw new Error("Unexpected upstream source: attachment tab " + value);
+    return found[0];
+  };
+  const mediaTab = tabMarkup("media"), albumsTabMarkup = tabMarkup("albums");
+  m = replaceOnce(m, mediaTab + albumsTabMarkup, albumsTabMarkup + mediaTab);
+  fs.writeFileSync(menuPath, m);
+
+  // Sideloaded copies get notifications through the free companion app: link straight to its install page.
+  peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/app/notifications/HelperFastModeSetting.svelte", '"https://opengrind.org/guides/notifications#ios"', '"https://testflight.apple.com/join/8buEYddV"');
+  peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/app/notifications/HelperFastModeSetting.svelte", '{t("common.actions.learnMore")}', 'Get it on TestFlight');
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Back: 48px circle, and the tap area reaches the screen corner and past the circle on every side. */
+[data-slot="open-peach-chat-header"] a[href="/chat"] { position:relative; touch-action:none; -webkit-touch-callout:none; -webkit-user-drag:none; }
+[data-slot="open-peach-chat-header"] a[href="/chat"]::before { content:""; position:absolute; inset:-40px -28px -18px -14px; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-chat-header"] a[href="/chat"] { flex:0 0 48px!important; width:48px!important; min-width:48px!important; height:48px!important; transition:transform .12s; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="open-peach-chat-header"] a[href="/chat"] svg { width:26px!important; height:26px!important; }
+[data-slot="open-peach-chat-header"] a[href="/chat"][data-pressed] { transform:scale(.9); opacity:.75; }
+`);
+console.log("Instant back button, Albums-first paperclip and notification app link installed.");
+
+// ── Dec 22: send button acts on the touch itself too, with a bigger circle and tap area.
+fs.writeFileSync(path.join(root, "src/lib/peach-send.ts"), `import type { Attachment } from "svelte/attachments";
+
+const SLIDE_OFF_PX = 40;
+
+/** Submits on touch release, so a wobbly tap or a moving keyboard can't lose it. Slide off to cancel. */
+export const instantSubmit: Attachment<HTMLElement> = (node) => {
+	if (!(node instanceof HTMLButtonElement)) return;
+	let start: { id: number; x: number; y: number } | null = null;
+
+	const release = () => {
+		start = null;
+		delete node.dataset.pressed;
+	};
+	const onStart = (event: TouchEvent) => {
+		const touch = event.changedTouches[0];
+		if (!touch || start || node.disabled) return;
+		// Also keeps the text field focused, so the keyboard stays up.
+		event.preventDefault();
+		start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+		node.dataset.pressed = "";
+	};
+	const onEnd = (event: TouchEvent) => {
+		const from = start;
+		const touch = [...event.changedTouches].find(({ identifier }) => identifier === from?.id);
+		if (!from || !touch) return;
+		event.preventDefault();
+		release();
+		if (Math.hypot(touch.clientX - from.x, touch.clientY - from.y) > SLIDE_OFF_PX) return;
+		if (!node.disabled) node.form?.requestSubmit(node);
+	};
+
+	node.addEventListener("touchstart", onStart, { passive: false });
+	node.addEventListener("touchend", onEnd, { passive: false });
+	node.addEventListener("touchcancel", release);
+	return () => {
+		node.removeEventListener("touchstart", onStart);
+		node.removeEventListener("touchend", onEnd);
+		node.removeEventListener("touchcancel", release);
+	};
+};
+`);
+{
+  const submitPath = path.join(dir, "ComposerSubmitButton.svelte");
+  let s = fs.readFileSync(submitPath, "utf8");
+  s = replaceOnce(s, 'import { t } from "#lib/i18n/index.ts";', 'import { t } from "#lib/i18n/index.ts";\n\timport { instantSubmit } from "#lib/peach-send.ts";');
+  s = replaceOnce(s, '\tkeepsSoftKeyboardUp\n', '\tkeepsSoftKeyboardUp\n\t{@attach instantSubmit}\n');
+  fs.writeFileSync(submitPath, s);
+}
+fs.appendFileSync(path.join(root, "src/layout.css"), `
+/* Send: 38px circle (was 32), and the tap area runs past it to the screen edge. It stops short of the sparkle on the left. */
+[data-slot="message-composer-field"] button[type="submit"] { touch-action:none; -webkit-touch-callout:none; }
+[data-slot="message-composer-field"] button[type="submit"]::before { content:""; position:absolute; inset:-10px -16px -14px -2px; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] { padding:3px!important; transition:transform .12s; }
+:root:is([data-peach-skin="stealth-imessage"],[data-peach-skin="dark-stealth"]) [data-slot="message-composer-field"] button[type="submit"] svg { width:21px!important; height:21px!important; }
+[data-slot="message-composer-field"] button[type="submit"][data-pressed] { transform:scale(.88); opacity:.8; }
+`);
+console.log("Instant send button installed.");
+
+// ── Dec 22: ✦ over typed text, times only after a gap, Sniffies screen, light keyboard.
+// 1) ✦ with text already typed: window.confirm() never shows in the iOS web view, so it silently did nothing.
+//    Now the draft goes in and an Undo brings the typed text back.
+{
+  let b = fs.readFileSync(buttonPath, "utf8");
+  b = replaceOnce(b, '  import { onDestroy } from "svelte";', '  import { onDestroy } from "svelte";\n  import { toast } from "svelte-sonner";');
+  b = replaceOnce(b, '    if (oldDraft.trim() && !window.confirm("Replace your existing draft with a Peach suggestion?")) return;\n', '');
+  b = replaceOnce(b, 'if (reply) { generatedDraft = reply; onDraft(reply); }', `if (reply) {
+        generatedDraft = reply; onDraft(reply);
+        if (oldDraft.trim()) toast("Peach replaced what you typed", { duration: 8000, action: { label: "Undo", onClick: () => { if (!destroyed && draft === reply) onDraft(oldDraft); } } });
+      }`);
+  fs.writeFileSync(buttonPath, b);
+
+  // 2) A time shows on the newest message, before a 15 minute gap, at the end of a day, and on anything unsent.
+  const listPath = path.join(chatDir, "messages/MessagesList.svelte");
+  let l = fs.readFileSync(listPath, "utf8");
+  l = replaceOnce(l, '{#each chronological as message (message.messageId)}\n', `{#each chronological as message, position (message.messageId)}
+		{@const nextMessage = chronological[position + 1]}
+		{@const showTime =
+			nextMessage === undefined ||
+			message.status !== "sent" ||
+			nextMessage.timestamp - message.timestamp >= 15 * 60 * 1000 ||
+			layoutByMessageId.get(nextMessage.messageId)?.dayStart !== undefined}
+`);
+  l = replaceOnce(l, '\t\t\t{dayStart}\n\t\t\tstatus={message.status}', '\t\t\t{dayStart}\n\t\t\t{showTime}\n\t\t\tstatus={message.status}');
+  fs.writeFileSync(listPath, l);
+  const messagePath = path.join(chatDir, "messages/message/Message.svelte");
+  let m = fs.readFileSync(messagePath, "utf8");
+  m = replaceOnce(m, '\t\tdayStart,\n\t\tstatus,', '\t\tdayStart,\n\t\tshowTime = true,\n\t\tstatus,');
+  m = replaceOnce(m, '\t\tdayStart?: number;\n\t\tstatus?:', '\t\tdayStart?: number;\n\t\tshowTime?: boolean;\n\t\tstatus?:');
+  m = replaceOnce(m, '\t\t\tclass={[\n\t\t\t\t"mx-3 mt-0.5 text-xs text-muted-foreground",\n\t\t\t\t{ "text-right": isOut },\n\t\t\t]}', '\t\t\tclass={showTime\n\t\t\t\t? ["mx-3 mt-0.5 text-xs text-muted-foreground", { "text-right": isOut }]\n\t\t\t\t: "sr-only"}');
+  fs.writeFileSync(messagePath, m);
+
+  // 3) Native side: Sniffies screen (own web view, Peach in an isolated script world) and light/dark chrome.
+  fs.copyFileSync(new URL("./peach_native.rs", import.meta.url), path.join(root, "src-tauri/src/peach_native.rs"));
+  peachPatch("src-tauri/src/lib.rs", 'mod photo;\n', '#[cfg(target_os = "ios")]\nmod peach_native;\nmod photo;\n');
+  peachPatch("src-tauri/src/lib.rs", '            system_gestures::back_swipe::set_back_swipe_armed,\n', `            system_gestures::back_swipe::set_back_swipe_armed,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_show,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_open,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_light_interface,
+`);
+  // Without this key iOS kills the app when a page offers "Take Photo".
+  peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Open Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
+  fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
+import { toast } from "svelte-sonner";
+
+import { loadPeachSettings } from "#lib/peach-settings.ts";
+import { currentPlatform } from "#lib/platform/os.ts";
+
+const PEACH_SCRIPT = "https://peach-shadow-updates.vercel.app/peach/peach.user.js";
+const SCRIPT_TIMEOUT_MS = 15_000;
+
+let opening = false;
+
+async function peachScript(): Promise<string | null> {
+	try {
+		const response = await fetch(PEACH_SCRIPT, { credentials: "omit", signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS) });
+		const source = response.ok ? await response.text() : "";
+		return source.includes("==UserScript==") ? source : null;
+	} catch (error) {
+		console.error(error);
+		return null;
+	}
+}
+
+async function peachToken(): Promise<string | null> {
+	try {
+		return (await loadPeachSettings()).config?.token ?? null;
+	} catch (error) {
+		console.error(error);
+		return null;
+	}
+}
+
+export async function openSniffies(): Promise<void> {
+	if (opening || currentPlatform() !== "ios") return;
+	opening = true;
+	const waiting = "peach-sniffies";
+	try {
+		if (await invoke<boolean>("peach_sniffies_show")) return;
+		toast.loading("Opening Sniffies with Peach", { id: waiting });
+		const [script, token] = await Promise.all([peachScript(), peachToken()]);
+		await invoke("peach_sniffies_open", { script, token });
+		toast.dismiss(waiting);
+		if (script === null) toast.error("Peach didn't load, so this is plain Sniffies. Close Open Peach fully and try again.");
+	} catch (error) {
+		console.error(error);
+		toast.error("Couldn't open Sniffies: " + String(error), { id: waiting });
+	} finally {
+		opening = false;
+	}
+}
+`);
+  const barPath = path.join(root, "src/lib/components/shared/NavBar.svelte");
+  let n = fs.readFileSync(barPath, "utf8");
+  n = replaceOnce(n, '\timport FireIcon from "phosphor-svelte/lib/FireIcon";', '\timport FireIcon from "phosphor-svelte/lib/FireIcon";\n\timport MapTrifoldIcon from "phosphor-svelte/lib/MapTrifoldIcon";');
+  n = replaceOnce(n, '\timport { softKeyboardShrinksPage }', '\timport { openSniffies } from "#lib/peach-sniffies.ts";\n\timport { softKeyboardShrinksPage }');
+  n = replaceOnce(n, '"interest", "inbox", "me"] as const', '"interest", "inbox", "sniffies", "me"] as const');
+  n = replaceOnce(n, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
+				{/if}
+			</a>
+`, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
+				{/if}
+			</a>
+			<a
+				href="https://sniffies.com/"
+				data-slot="peach-sniffies-tab"
+				data-active={false}
+				onclick={(event) => {
+					event.preventDefault();
+					void openSniffies();
+				}}
+				{@attach tabs.item("sniffies")}
+			>
+				<MapTrifoldIcon weight="fill" />
+				{@render label("Sniffies")}
+			</a>
+`);
+  fs.writeFileSync(barPath, n);
+
+  // 4) Light Stealth: light keyboard and dark status bar text, from the system rather than CSS.
+  let a = fs.readFileSync(path.join(root, "src/lib/peach-appearance.ts"), "utf8");
+  a = replaceOnce(a, 'document.documentElement.dataset.peachSkin=skin;', 'document.documentElement.dataset.peachSkin=skin; matchNativeChrome(skin);');
+  a = `import { invoke } from "@tauri-apps/api/core";
+import { currentPlatform } from "#lib/platform/os.ts";
+function matchNativeChrome(skin: PeachSkinId) {
+	try {
+		if (currentPlatform() !== "ios") return;
+		void invoke("peach_light_interface", { light: skin === "stealth-imessage" }).catch(console.error);
+	} catch (error) { console.error(error); }
+}
+` + a;
+  fs.writeFileSync(path.join(root, "src/lib/peach-appearance.ts"), a);
+}
+console.log("Peach Undo, gap-only times, Sniffies screen and light keyboard installed.");
