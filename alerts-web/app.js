@@ -50,6 +50,7 @@ async function follow() {
 }
 
 async function look() {
+  problem("");
   try { if (!(await follow())) await refresh(); } catch (error) { problem("Something broke: " + error.message); }
 }
 
@@ -72,6 +73,11 @@ $("off").addEventListener("click", async () => {
   await refresh();
 });
 $("back").addEventListener("click", () => refresh());
+// Still here a moment after tapping: no app on this phone knows the link, so it is a Peach from before alerts.
+for (const id of ["to-peach", "go"]) $(id).addEventListener("click", () => {
+  problem("");
+  setTimeout(() => { if (!document.hidden) problem("Did Safari say the address is invalid? This Peach is too old for alerts. Install the new build, then tap again."); }, 2500);
+});
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js");
