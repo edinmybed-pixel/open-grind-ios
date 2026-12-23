@@ -16,9 +16,8 @@ use objc2::{
 };
 use objc2_foundation::{NSString, NSURL};
 use objc2_ui_kit::{
-	UIAction, UIBarButtonItem, UIBarButtonSystemItem, UIModalPresentationStyle,
-	UINavigationController, UIRectEdge, UIUserInterfaceStyle, UIView,
-	UIViewAutoresizing, UIViewController,
+	UIAction, UIColor, UIModalPresentationStyle, UIUserInterfaceStyle, UIView,
+	UIViewController,
 };
 use serde_json::{Map, Value};
 use tauri::{Manager, WebviewWindow};
@@ -32,6 +31,14 @@ const HOME: &str = "https://sniffies.com/";
 const STORE_FILE: &str = "peach-sniffies.json";
 const TOKEN_KEY: &str = "peach_memory_token_v1";
 const DATA_STORE_ID: &str = "7E4C1D52-91B3-4B0E-9C55-0F2A6E3D8B17";
+const ZOOM_KEY: &str = "openpeach_zoom";
+const COMMAND: &str = "openPeach:";
+const ZOOM_MIN: f64 = 0.7;
+const ZOOM_MAX: f64 = 1.2;
+const INSETS_NEVER: isize = 2;
+const SYSTEM_BUTTON: isize = 1;
+const EXIT_SIZE: f64 = 44.0;
+const EXIT_MARGIN: f64 = 8.0;
 const AT_DOCUMENT_START: isize = 0;
 const POLICY_CANCEL: isize = 0;
 const POLICY_ALLOW: isize = 1;
@@ -57,19 +64,30 @@ const BRIDGE: &str = r#"(function () {
   globalThis.__openPeach = true;
 })();"#;
 
+/// Sniffies asks this one flag whether it was opened from the Home Screen. Runs in the site's own world.
+const WEB_APP: &str = r#"(function () {
+  if (!/(^|\.)sniffies\.com$/i.test(location.hostname)) return;
+  try { Object.defineProperty(Navigator.prototype, "standalone", { configurable: true, get: function () { return true; } }); } catch (_) {}
+})();"#;
+
+/// Open Peach's two buttons in Sniffies' bottom bar: back to the app, and page size.
+const BAR: &str = include_str!("peach_sniffies_bar.js");
+
 thread_local! {
 	static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
 }
 
 struct Screen {
-	navigation: Retained<UINavigationController>,
+	controller: Retained<UIViewController>,
 	_delegate: Retained<PeachSniffies>,
 }
 
 struct Page {
 	webview: RefCell<Option<Retained<UIView>>>,
+	exit: RefCell<Option<Retained<UIView>>>,
 	controller: Retained<AnyObject>,
 	world: Retained<AnyObject>,
+	site_world: Retained<AnyObject>,
 	peach: Option<Retained<AnyObject>>,
 	store: RefCell<Map<String, Value>>,
 	store_file: PathBuf,
@@ -135,6 +153,12 @@ define_class!(
 			null_mut()
 		}
 
+		/// A page that has not drawn the bottom bar yet, or never will, still needs a way out.
+		#[unsafe(method(webView:didStartProvisionalNavigation:))]
+		fn started(&self, _webview: &AnyObject, _navigation: *mut AnyObject) {
+			self.show_exit(true);
+		}
+
 		#[unsafe(method(webViewWebContentProcessDidTerminate:))]
 		fn page_died(&self, webview: &AnyObject) {
 			let _: *mut AnyObject = unsafe { msg_send![webview, reload] };
@@ -184,6 +208,51 @@ impl PeachSniffies {
 		else {
 			return;
 		};
+		if let Some(command) = key.strip_prefix(COMMAND) {
+			self.obey(command, &value);
+			return;
+		}
+		self.store(key, value);
+	}
+
+	fn obey(&self, command: &str, value: &Value) {
+		match command {
+			"home" => {
+				crate::peach_alerts::seen();
+				close();
+			}
+			"host" => {
+				if let Some(host) = value.as_str() {
+					crate::peach_alerts::signed_in(host);
+				}
+			}
+			"buzz" => buzz(),
+			"reload" => self.reload(),
+			"bar" => self.show_exit(false),
+			"zoom" => {
+				if let Some(zoom) = value.as_f64() {
+					let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+					self.store(ZOOM_KEY.to_owned(), Value::from(zoom));
+					self.zoom(zoom);
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fn zoom(&self, zoom: f64) {
+		if let Some(webview) = &*self.ivars().webview.borrow() {
+			let _: () = unsafe { msg_send![&**webview, setPageZoom: zoom] };
+		}
+	}
+
+	fn show_exit(&self, shown: bool) {
+		if let Some(exit) = &*self.ivars().exit.borrow() {
+			exit.setHidden(!shown);
+		}
+	}
+
+	fn store(&self, key: String, value: Value) {
 		let page = self.ivars();
 		let mut store = page.store.borrow_mut();
 		store.insert(key, value);
@@ -203,10 +272,17 @@ impl PeachSniffies {
 		let store = Value::Object(page.store.borrow().clone()).to_string();
 		let bridge =
 			user_script(&BRIDGE.replace("__STORE__", &store), &page.world);
+		let extras = [
+			user_script(WEB_APP, &page.site_world),
+			user_script(BAR, &page.world),
+		];
 		unsafe {
 			let _: () = msg_send![&*page.controller, removeAllUserScripts];
 			if let Some(bridge) = bridge {
 				let _: () = msg_send![&*page.controller, addUserScript: &*bridge];
+			}
+			for extra in extras.iter().flatten() {
+				let _: () = msg_send![&*page.controller, addUserScript: &**extra];
 			}
 			if let Some(peach) = &page.peach {
 				let _: () = msg_send![&*page.controller, addUserScript: &**peach];
@@ -221,7 +297,7 @@ impl PeachSniffies {
 	}
 }
 
-fn class(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
+pub(crate) fn class(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
 	let found = AnyClass::get(name);
 	if found.is_none() {
 		tracing::warn!("[{TAG}] {name:?} is unavailable");
@@ -229,7 +305,7 @@ fn class(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
 	found
 }
 
-fn make(name: &std::ffi::CStr) -> Option<Retained<AnyObject>> {
+pub(crate) fn make(name: &std::ffi::CStr) -> Option<Retained<AnyObject>> {
 	let class = class(name)?;
 	unsafe { msg_send![class, new] }
 }
@@ -306,7 +382,7 @@ fn ask(
 		screen
 			.borrow()
 			.as_ref()
-			.map(|screen| Retained::into_super(screen.navigation.clone()))
+			.map(|screen| screen.controller.clone())
 	});
 	let on_screen = host.as_ref().is_some_and(|host| {
 		host.view().is_some_and(|view| view.window().is_some())
@@ -368,6 +444,51 @@ fn save(file: &PathBuf, store: &Map<String, Value>) {
 	}
 }
 
+/// The cookies and logins of the Sniffies screen.
+pub(crate) fn site_data() -> Option<Retained<AnyObject>> {
+	own_data_store().or_else(|| {
+		let stores = class(c"WKWebsiteDataStore")?;
+		unsafe { msg_send![stores, defaultDataStore] }
+	})
+}
+
+/// Main thread only: the screen lives there.
+pub(crate) fn sniffies_was_open() -> bool {
+	SCREEN.with(|screen| {
+		screen.borrow().as_ref().is_some_and(|screen| {
+			screen
+				.controller
+				.view()
+				.is_some_and(|view| view.window().is_some())
+		})
+	})
+}
+
+pub(crate) fn sniffies_on_screen() -> bool {
+	sniffies_was_open() && app_is_active()
+}
+
+fn app_is_active() -> bool {
+	let Some(class) = class(c"UIApplication") else {
+		return false;
+	};
+	unsafe {
+		let app: Option<Retained<AnyObject>> =
+			msg_send![class, sharedApplication];
+		app.is_some_and(|app| {
+			let state: isize = msg_send![&*app, applicationState];
+			state == 0
+		})
+	}
+}
+
+/// iPhone web pages can't vibrate; Peach's hold gestures ask for it anyway.
+fn buzz() {
+	if let Some(generator) = make(c"UIImpactFeedbackGenerator") {
+		let _: () = unsafe { msg_send![&*generator, impactOccurred] };
+	}
+}
+
 fn own_data_store() -> Option<Retained<AnyObject>> {
 	let stores = class(c"WKWebsiteDataStore")?;
 	let ids = class(c"NSUUID")?;
@@ -384,6 +505,95 @@ fn own_data_store() -> Option<Retained<AnyObject>> {
 		];
 		let id = id?;
 		msg_send![stores, dataStoreForIdentifier: &*id]
+	}
+}
+
+fn close() {
+	let controller = SCREEN.with(|screen| {
+		screen.borrow().as_ref().map(|screen| screen.controller.clone())
+	});
+	if let Some(controller) = controller {
+		controller.dismissViewControllerAnimated_completion(true, None);
+	}
+}
+
+/// Pins one edge or size of `view`; `to` is the matching anchor of something else.
+unsafe fn pin(anchor: &AnyObject, to: &AnyObject, gap: f64) {
+	unsafe {
+		let constraint: Retained<AnyObject> =
+			msg_send![anchor, constraintEqualToAnchor: to, constant: gap];
+		let _: () = msg_send![&*constraint, setActive: true];
+	}
+}
+
+/// Like the Home Screen app: the page starts under the status bar and runs to the bottom edge.
+fn lay_out(view: &UIView, webview: &UIView, exit: &UIView) {
+	view.addSubview(webview);
+	view.addSubview(exit);
+	unsafe {
+		let safe: Retained<AnyObject> = msg_send![view, safeAreaLayoutGuide];
+		let safe_top: Retained<AnyObject> = msg_send![&*safe, topAnchor];
+		let safe_left: Retained<AnyObject> = msg_send![&*safe, leadingAnchor];
+		for child in [webview, exit] {
+			let _: () = msg_send![
+				child,
+				setTranslatesAutoresizingMaskIntoConstraints: false
+			];
+		}
+		let top: Retained<AnyObject> = msg_send![webview, topAnchor];
+		pin(&top, &safe_top, 0.0);
+		let bottom: Retained<AnyObject> = msg_send![webview, bottomAnchor];
+		let edge: Retained<AnyObject> = msg_send![view, bottomAnchor];
+		pin(&bottom, &edge, 0.0);
+		let left: Retained<AnyObject> = msg_send![webview, leadingAnchor];
+		let edge: Retained<AnyObject> = msg_send![view, leadingAnchor];
+		pin(&left, &edge, 0.0);
+		let right: Retained<AnyObject> = msg_send![webview, trailingAnchor];
+		let edge: Retained<AnyObject> = msg_send![view, trailingAnchor];
+		pin(&right, &edge, 0.0);
+
+		let top: Retained<AnyObject> = msg_send![exit, topAnchor];
+		pin(&top, &safe_top, EXIT_MARGIN);
+		let left: Retained<AnyObject> = msg_send![exit, leadingAnchor];
+		pin(&left, &safe_left, EXIT_MARGIN);
+		let width: Retained<AnyObject> = msg_send![exit, widthAnchor];
+		let height: Retained<AnyObject> = msg_send![exit, heightAnchor];
+		for size in [width, height] {
+			let constraint: Retained<AnyObject> =
+				msg_send![&*size, constraintEqualToConstant: EXIT_SIZE];
+			let _: () = msg_send![&*constraint, setActive: true];
+		}
+	}
+}
+
+fn exit_button(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
+	let buttons = class(c"UIButton")?;
+	let images = class(c"UIImage")?;
+	let handler = RcBlock::new(|_: NonNull<UIAction>| close());
+	unsafe {
+		let action =
+			UIAction::actionWithHandler(RcBlock::as_ptr(&handler), mtm);
+		let button: Retained<UIView> = msg_send![
+			buttons,
+			buttonWithType: SYSTEM_BUTTON,
+			primaryAction: &*action
+		];
+		let image: Option<Retained<AnyObject>> = msg_send![
+			images,
+			systemImageNamed: &*NSString::from_str("chevron.left")
+		];
+		let _: () = msg_send![&*button, setImage: image.as_deref(), forState: 0usize];
+		let _: () = msg_send![
+			&*button,
+			setAccessibilityLabel: &*NSString::from_str("Back to Open Peach")
+		];
+		button.setTintColor(Some(&UIColor::whiteColor()));
+		button.setBackgroundColor(Some(&UIColor::colorWithWhite_alpha(
+			0.15, 0.9,
+		)));
+		let layer: Retained<AnyObject> = msg_send![&*button, layer];
+		let _: () = msg_send![&*layer, setCornerRadius: EXIT_SIZE / 2.0];
+		Some(button)
 	}
 }
 
@@ -407,6 +617,8 @@ fn build(
 	let world: Retained<AnyObject> = unsafe {
 		msg_send![worlds, worldWithName: &*NSString::from_str("peach")]
 	};
+	let site_world: Retained<AnyObject> =
+		unsafe { msg_send![worlds, pageWorld] };
 	let controller: Retained<AnyObject> =
 		unsafe { msg_send![&*configuration, userContentController] };
 	let peach = script.and_then(|script| {
@@ -418,12 +630,15 @@ fn build(
 		)
 	});
 
+	let zoom = store.get(ZOOM_KEY).and_then(Value::as_f64);
 	let delegate = PeachSniffies::new(
 		mtm,
 		Page {
 			webview: RefCell::new(None),
+			exit: RefCell::new(None),
 			controller: controller.clone(),
 			world: world.clone(),
+			site_world,
 			peach,
 			store: RefCell::new(store),
 			store_file,
@@ -433,8 +648,11 @@ fn build(
 	delegate.install_scripts();
 
 	let content = UIViewController::new(mtm);
-	content.setEdgesForExtendedLayout(UIRectEdge::None);
+	content.setOverrideUserInterfaceStyle(UIUserInterfaceStyle::Dark);
+	content.setModalPresentationCapturesStatusBarAppearance(true);
+	content.setModalPresentationStyle(UIModalPresentationStyle::OverFullScreen);
 	let view = content.view()?;
+	view.setBackgroundColor(Some(&UIColor::blackColor()));
 	let webview: Retained<UIView> = unsafe {
 		if let Some(data_store) = own_data_store() {
 			let _: () = msg_send![
@@ -467,61 +685,25 @@ fn build(
 		let _: () =
 			msg_send![&*webview, setAllowsBackForwardNavigationGestures: true];
 	}
-	webview.setAutoresizingMask(
-		UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-	);
-	view.addSubview(&webview);
+	unsafe {
+		let scroller: Retained<AnyObject> = msg_send![&*webview, scrollView];
+		let _: () = msg_send![
+			&*scroller,
+			setContentInsetAdjustmentBehavior: INSETS_NEVER
+		];
+	}
+	let exit = exit_button(mtm)?;
+	lay_out(&view, &webview, &exit);
 	*delegate.ivars().webview.borrow_mut() = Some(webview.clone());
-
-	let close = RcBlock::new(|_: NonNull<UIAction>| {
-		SCREEN.with(|screen| {
-			if let Some(screen) = &*screen.borrow() {
-				screen
-					.navigation
-					.dismissViewControllerAnimated_completion(true, None);
-			}
-		});
-	});
-	let again = RcBlock::new(|_: NonNull<UIAction>| {
-		let page = SCREEN.with(|screen| {
-			screen.borrow().as_ref().map(|screen| screen._delegate.clone())
-		});
-		if let Some(page) = page {
-			page.reload();
-		}
-	});
-	let button = |item, handler: &RcBlock<dyn Fn(NonNull<UIAction>)>| {
-		let action = unsafe {
-			UIAction::actionWithHandler(RcBlock::as_ptr(handler), mtm)
-		};
-		UIBarButtonItem::initWithBarButtonSystemItem_primaryAction(
-			UIBarButtonItem::alloc(mtm),
-			item,
-			Some(&*action),
-		)
-	};
-	let item = content.navigationItem();
-	item.setTitle(Some(&NSString::from_str("Sniffies")));
-	item.setLeftBarButtonItem(Some(&button(
-		UIBarButtonSystemItem::Done,
-		&close,
-	)));
-	item.setRightBarButtonItem(Some(&button(
-		UIBarButtonSystemItem::Refresh,
-		&again,
-	)));
-
-	let navigation = UINavigationController::initWithRootViewController(
-		UINavigationController::alloc(mtm),
-		&content,
-	);
-	navigation
-		.setModalPresentationStyle(UIModalPresentationStyle::OverFullScreen);
+	*delegate.ivars().exit.borrow_mut() = Some(exit);
+	if let Some(zoom) = zoom {
+		delegate.zoom(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
+	}
 
 	let home = NSURL::URLWithString(&NSString::from_str(HOME))?;
 	load(&webview, &home);
 	Some(Screen {
-		navigation,
+		controller: content,
 		_delegate: delegate,
 	})
 }
@@ -530,7 +712,7 @@ async fn present(
 	window: &WebviewWindow,
 	screen: impl FnOnce(
 			MainThreadMarker,
-		) -> Result<Option<Retained<UINavigationController>>, String>
+		) -> Result<Option<Retained<UIViewController>>, String>
 		+ Send
 		+ 'static,
 ) -> Result<bool, String> {
@@ -540,12 +722,13 @@ async fn present(
 			let Some(mtm) = MainThreadMarker::new() else {
 				return;
 			};
+			crate::peach_alerts::ask_permission();
 			let host = unsafe {
 				Retained::retain(
 					webview.view_controller().cast::<UIViewController>(),
 				)
 			};
-			let navigation = match (host, screen(mtm)) {
+			let (host, controller) = match (host, screen(mtm)) {
 				(_, Err(error)) => {
 					let _ = answer.send(Err(error));
 					return;
@@ -558,16 +741,15 @@ async fn present(
 					let _ = answer.send(Ok(false));
 					return;
 				}
-				(Some(host), Ok(Some(navigation))) => (host, navigation),
+				(Some(host), Ok(Some(controller))) => (host, controller),
 			};
-			let (host, navigation) = navigation;
-			if navigation.presentingViewController().is_some() {
+			if controller.presentingViewController().is_some() {
 				let _ = answer.send(Ok(true));
 				return;
 			}
 			present_on_top(Presentation {
 				host,
-				controller: Retained::into_super(navigation),
+				controller,
 				shown: move |outcome| {
 					let _ = answer
 						.send(outcome.map(|()| true).map_err(str::to_owned));
@@ -590,7 +772,7 @@ pub async fn peach_sniffies_show(
 			screen
 				.borrow()
 				.as_ref()
-				.map(|screen| screen.navigation.clone())
+				.map(|screen| screen.controller.clone())
 		}))
 	})
 	.await
@@ -611,9 +793,9 @@ pub async fn peach_sniffies_open(
 	present(&window, move |mtm| {
 		let screen = build(mtm, script, token, folder.join(STORE_FILE))
 			.ok_or("this iPhone can't open the Sniffies screen")?;
-		let navigation = screen.navigation.clone();
+		let controller = screen.controller.clone();
 		SCREEN.with(|current| *current.borrow_mut() = Some(screen));
-		Ok(Some(navigation))
+		Ok(Some(controller))
 	})
 	.await
 }
@@ -628,6 +810,29 @@ pub fn peach_light_interface(window: WebviewWindow, light: bool) {
 			} else {
 				UIUserInterfaceStyle::Dark
 			});
+		}
+	});
+}
+
+/// Opens one man's chat on the Sniffies screen, for a tapped alert.
+#[tauri::command]
+pub fn peach_sniffies_chat(window: WebviewWindow, profile: String) {
+	let valid = profile.len() == 24
+		&& profile.chars().all(|c| c.is_ascii_hexdigit());
+	if !valid {
+		return;
+	}
+	with_webview(&window, TAG, move |_, _| {
+		let page = SCREEN.with(|screen| {
+			screen.borrow().as_ref().map(|screen| screen._delegate.clone())
+		});
+		let url = NSURL::URLWithString(&NSString::from_str(&format!(
+			"{HOME}profile/{profile}/chat"
+		)));
+		if let (Some(page), Some(url)) = (page, url) {
+			if let Some(webview) = &*page.ivars().webview.borrow() {
+				load(webview, &url);
+			}
 		}
 	});
 }

@@ -1104,7 +1104,9 @@ console.log("Instant send button installed.");
 
   // 3) Native side: Sniffies screen (own web view, Peach in an isolated script world) and light/dark chrome.
   fs.copyFileSync(new URL("./peach_native.rs", import.meta.url), path.join(root, "src-tauri/src/peach_native.rs"));
-  peachPatch("src-tauri/src/lib.rs", 'mod photo;\n', '#[cfg(target_os = "ios")]\nmod peach_native;\nmod photo;\n');
+  fs.copyFileSync(new URL("./peach_sniffies_bar.js", import.meta.url), path.join(root, "src-tauri/src/peach_sniffies_bar.js"));
+  fs.copyFileSync(new URL("./peach_alerts.rs", import.meta.url), path.join(root, "src-tauri/src/peach_alerts.rs"));
+  peachPatch("src-tauri/src/lib.rs", 'mod photo;\n', '#[cfg(target_os = "ios")]\nmod peach_alerts;\n#[cfg(target_os = "ios")]\nmod peach_native;\nmod photo;\n');
   peachPatch("src-tauri/src/lib.rs", '            system_gestures::back_swipe::set_back_swipe_armed,\n', `            system_gestures::back_swipe::set_back_swipe_armed,
             #[cfg(target_os = "ios")]
             peach_native::peach_sniffies_show,
@@ -1112,10 +1114,39 @@ console.log("Instant send button installed.");
             peach_native::peach_sniffies_open,
             #[cfg(target_os = "ios")]
             peach_native::peach_light_interface,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_chat,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_sniffies_wanted,
 `);
+  // Sniffies alerts: start with the app, share its one background refresh, show while open, and open on tap.
+  peachPatch("src-tauri/src/lib.rs", '            api::push::ios::install();\n', '            api::push::ios::install();\n            #[cfg(target_os = "ios")]\n            peach_alerts::install(app.handle());\n');
+  peachPatch("src-tauri/src/api/push/helper/ios/refresh.rs", 'pub(in crate::api::push) fn submit(due_seconds: i64) {\n', 'pub(in crate::api::push) fn submit(due_seconds: i64) {\n\tlet due_seconds = crate::peach_alerts::earliest(due_seconds);\n');
+  peachPatch("src-tauri/src/api/push/ios.rs", 'pub async fn refreshed() -> bool {\n', 'pub fn ask_for_refresh(due_seconds: i64) {\n\thelper::ios::refresh::submit(due_seconds);\n}\n\npub async fn refreshed() -> bool {\n\tcrate::peach_alerts::refreshed().await;\n');
+  peachPatch("src-tauri/src/api/push/ios.rs", '\t\t\tlet presented = match delivery::this_build() {\n', `\t\t\tif crate::peach_alerts::is_ours(
+				&notification.request().identifier().to_string(),
+			) {
+				completion.call((UNNotificationPresentationOptions::Banner
+					| UNNotificationPresentationOptions::List
+					| UNNotificationPresentationOptions::Sound,));
+				return;
+			}
+			let presented = match delivery::this_build() {
+`);
+  peachPatch("src-tauri/src/api/push/ios.rs", '\t\t\tmatch delivery::this_build() {\n\t\t\t\tSome(IosDelivery::Direct) => direct::tapped(response),\n', `\t\t\tif crate::peach_alerts::tapped(
+				&response.notification().request().identifier().to_string(),
+			) {
+				completion.call(());
+				return;
+			}
+			match delivery::this_build() {
+				Some(IosDelivery::Direct) => direct::tapped(response),
+`);
+  peachPatch("src-tauri/src/background_task/ios.rs", '\t\t\t\t\t\t|mtm, _| backgrounded(mtm),\n', '\t\t\t\t\t\t|mtm, _| {\n\t\t\t\t\t\t\tcrate::peach_alerts::left(mtm);\n\t\t\t\t\t\t\tbackgrounded(mtm);\n\t\t\t\t\t\t},\n');
   // Without this key iOS kills the app when a page offers "Take Photo".
   peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Open Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
   fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "svelte-sonner";
 
 import { loadPeachSettings } from "#lib/peach-settings.ts";
@@ -1144,6 +1175,20 @@ async function peachToken(): Promise<string | null> {
 		console.error(error);
 		return null;
 	}
+}
+
+/** A tapped Sniffies alert opens its chat, also when the tap is what started the app. */
+export function followSniffiesAlerts(): () => void {
+	if (currentPlatform() !== "ios") return () => {};
+	const open = async () => {
+		const profile = await invoke<string | null>("peach_sniffies_wanted");
+		if (profile === null) return;
+		await openSniffies();
+		if (profile) await invoke("peach_sniffies_chat", { profile });
+	};
+	const listening = listen("peach-open-sniffies", () => void open().catch(console.error));
+	void open().catch(console.error);
+	return () => void listening.then((stop) => stop()).catch(console.error);
 }
 
 export async function openSniffies(): Promise<void> {
@@ -1191,6 +1236,12 @@ export async function openSniffies(): Promise<void> {
 			</a>
 `);
   fs.writeFileSync(barPath, n);
+
+  const shellPath = path.join(root, "src/routes/(protected)/+layout.svelte");
+  let shell = fs.readFileSync(shellPath, "utf8");
+  shell = replaceOnce(shell, '\timport { startOnlineHeartbeat }', '\timport { followSniffiesAlerts } from "#lib/peach-sniffies.ts";\n\timport { startOnlineHeartbeat }');
+  shell = replaceOnce(shell, '\t$effect(() => listenForMedia());\n', '\t$effect(() => listenForMedia());\n\t$effect(() => followSniffiesAlerts());\n');
+  fs.writeFileSync(shellPath, shell);
 
   // 4) Light Stealth: light keyboard and dark status bar text, from the system rather than CSS.
   let a = fs.readFileSync(path.join(root, "src/lib/peach-appearance.ts"), "utf8");
