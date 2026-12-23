@@ -1275,6 +1275,7 @@ function wordsUnderMedia(body: unknown): string {
 `);
   const from = (name) => fs.readFileSync(new URL("./play/" + name, import.meta.url), "utf8");
   fs.writeFileSync(path.join(root, "src/lib/peach-play.svelte.ts"), from("peach-play.svelte.ts"));
+  fs.writeFileSync(path.join(root, "src/lib/peach-queue-options.ts"), from("peach-queue-options.ts"));
   const chatDir = path.join(root, "src/routes/(protected)/chat");
   fs.writeFileSync(path.join(chatDir, "PeachPlayBar.svelte"), from("PeachPlayBar.svelte"));
   const screenPath = path.join(chatDir, "[conversationId]/ConversationScreen.svelte");
