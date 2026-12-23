@@ -1,4 +1,4 @@
-//! Open Peach: "new message" alerts for Sniffies.
+//! Peach: "new message" alerts for Sniffies.
 //!
 //! A sideloaded copy has no push permission, so nothing can wake it the moment a message lands. Instead the
 //! app asks Sniffies what changed since last time, with the login of the Sniffies screen, and posts a local
@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -23,7 +23,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
-use crate::peach_native::{class, make, site_data, sniffies_on_screen, sniffies_was_open};
+use crate::peach_native::{
+	class, make, site_data, sniffies_on_screen, sniffies_was_open, tell_peach,
+};
 use crate::uikit::on_main_thread;
 
 const TAG: &str = "peach-alerts";
@@ -37,6 +39,11 @@ const TIMEOUT_SECONDS: f64 = 20.0;
 const MOST_ALERTS: usize = 3;
 const MOST_REMEMBERED: usize = 300;
 const PREVIEW_LENGTH: usize = 140;
+const WORDS_LENGTH: usize = 500;
+const PHOTOS: &str = "https://profile.sniffiesassets.com";
+const PHOTO_TIMEOUT_SECONDS: f64 = 8.0;
+const PHOTO_MOST_BYTES: usize = 8 * 1024 * 1024;
+const PHOTO_QUALITY: f64 = 0.8;
 const UTF8: usize = 4;
 const ALERT_SOUND_BADGE: usize = 0b111;
 
@@ -61,7 +68,12 @@ struct Alert {
 	conversation: String,
 	at: String,
 	profile: Option<String>,
+	title: String,
 	text: String,
+	/// His words alone, for Peach to answer. Empty for a pic or a location.
+	words: String,
+	photo: Option<String>,
+	picture: Option<PathBuf>,
 }
 
 fn now_ms() -> i64 {
@@ -211,7 +223,7 @@ async fn look(state: State) {
 		.and_then(|at| at.as_i64().or_else(|| at.as_str()?.parse().ok()))
 		.filter(|at| *at > 0)
 		.unwrap_or_else(now_ms);
-	let alerts = fresh(&answer, &state.announced);
+	let mut alerts = fresh(&answer, &state.announced);
 	change(|state| {
 		state.since = next;
 		if state.announced.len() > MOST_REMEMBERED {
@@ -223,9 +235,25 @@ async fn look(state: State) {
 				.insert(alert.conversation.clone(), alert.at.clone());
 		}
 	});
-	if !alerts.is_empty() {
-		on_main_thread(app, TAG, move |_| announce(&alerts));
+	if alerts.is_empty() {
+		return;
 	}
+	let chats: Vec<(String, String)> = alerts
+		.iter()
+		.filter(|alert| !alert.words.is_empty())
+		.filter_map(|alert| Some((alert.profile.clone()?, alert.words.clone())))
+		.collect();
+	on_main_thread(app, TAG, move |_| tell_peach(&chats));
+	if alerts.len() <= MOST_ALERTS {
+		for alert in &mut alerts {
+			let (Some(profile), Some(photo)) = (&alert.profile, &alert.photo)
+			else {
+				continue;
+			};
+			alert.picture = picture(app, profile, photo).await;
+		}
+	}
+	on_main_thread(app, TAG, move |_| announce(&alerts));
 }
 
 fn text(value: Option<&Value>) -> Option<&str> {
@@ -261,19 +289,110 @@ fn fresh(answer: &Value, announced: &HashMap<String, String>) -> Vec<Alert> {
 				.filter(|id| {
 					id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit())
 				});
-			let body = text(last.get("body")).map(str::trim).unwrap_or("");
+			let words = text(last.get("body")).map(str::trim).unwrap_or("");
+			let him = profile.and_then(|id| person(answer, id));
 			Some(Alert {
 				conversation: id.to_owned(),
 				at: at.to_owned(),
 				profile: profile.map(str::to_owned),
-				text: if body.is_empty() {
-					"New message".to_owned()
-				} else {
-					body.chars().take(PREVIEW_LENGTH).collect()
-				},
+				title: title(him),
+				text: preview(last, words),
+				words: words.chars().take(WORDS_LENGTH).collect(),
+				photo: him.and_then(photo),
+				picture: None,
 			})
 		})
 		.collect()
+}
+
+/// The sender, from whichever list of people came with the answer.
+fn person<'a>(answer: &'a Value, id: &str) -> Option<&'a Value> {
+	[
+		"/partialVisitorData",
+		"/conversationData/partialUsers",
+		"/partialUsers",
+		"/users",
+		"/data/partialVisitorData",
+		"/data/conversationData/partialUsers",
+		"/data/partialUsers",
+		"/data/users",
+	]
+	.iter()
+	.filter_map(|place| answer.pointer(place))
+	.find_map(|people| match people {
+		Value::Array(people) => people
+			.iter()
+			.find(|person| text(person.get("_id")) == Some(id)),
+		Value::Object(people) => people.get(id),
+		_ => None,
+	})
+}
+
+/// "34 · Bottom", from what his profile shows.
+fn title(him: Option<&Value>) -> String {
+	let extended =
+		him.and_then(|him| him.pointer("/data/profile/extended"));
+	let age = extended
+		.and_then(|extended| extended.pointer("/stats/age"))
+		.and_then(|age| {
+			age.as_u64().or_else(|| age.as_str()?.trim().parse().ok())
+		})
+		.filter(|age| (18..100).contains(age));
+	let position = text(
+		extended
+			.and_then(|extended| extended.pointer("/sexuality/attitude")),
+	);
+	let known: Vec<String> = [
+		age.map(|age| age.to_string()),
+		position.map(str::to_owned),
+	]
+	.into_iter()
+	.flatten()
+	.collect();
+	if known.is_empty() {
+		"New message".to_owned()
+	} else {
+		known.join(" \u{b7} ")
+	}
+}
+
+/// His main picture, only when Sniffies rates it fine to show: this ends up on a lock screen.
+fn photo(him: &Value) -> Option<String> {
+	let photos = him.pointer("/data/profile/images")?.as_array()?;
+	let main = photos
+		.iter()
+		.find(|photo| {
+			photo.get("isPrimary").and_then(Value::as_bool) == Some(true)
+		})
+		.or_else(|| photos.first())?;
+	if text(main.get("classification")) != Some("SFW") {
+		return None;
+	}
+	let path = text(main.get("path"))?;
+	path.chars()
+		.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+		.then(|| path.to_owned())
+}
+
+fn preview(last: &Value, words: &str) -> String {
+	if !words.is_empty() {
+		return words.chars().take(PREVIEW_LENGTH).collect();
+	}
+	let kind = text(last.pointer("/embed/type")).unwrap_or("");
+	if kind.contains("SPOT") {
+		return "\u{1f4cd} Sent you his location".to_owned();
+	}
+	let pics = last
+		.get("files")
+		.and_then(Value::as_array)
+		.map_or(0, Vec::len);
+	if pics > 1 {
+		return format!("\u{1f4f7} Sent you {pics} pics");
+	}
+	if pics == 1 || last.get("file").is_some_and(|file| !file.is_null()) {
+		return "\u{1f4f7} Sent you a pic".to_owned();
+	}
+	"Sent you something".to_owned()
 }
 
 fn announce(alerts: &[Alert]) {
@@ -281,15 +400,50 @@ fn announce(alerts: &[Alert]) {
 		return;
 	}
 	if alerts.len() > MOST_ALERTS {
-		post("many", &format!("{} guys messaged you", alerts.len()));
+		let lines: Vec<&str> = alerts
+			.iter()
+			.take(MOST_ALERTS)
+			.map(|alert| alert.text.as_str())
+			.collect();
+		post(
+			"many",
+			&format!("{} guys messaged you", alerts.len()),
+			&lines.join("\n"),
+			None,
+		);
 		return;
 	}
 	for alert in alerts {
-		post(alert.profile.as_deref().unwrap_or("one"), &alert.text);
+		post(
+			alert.profile.as_deref().unwrap_or("one"),
+			&alert.title,
+			&alert.text,
+			alert.picture.as_deref(),
+		);
 	}
 }
 
-fn post(id: &str, body: &str) {
+/// iOS moves the file into its own storage, so a picture is used once.
+fn attachment(picture: &Path) -> Option<Retained<AnyObject>> {
+	let attachments = class(c"UNNotificationAttachment")?;
+	let arrays = class(c"NSArray")?;
+	let url = NSURL::fileURLWithPath(&NSString::from_str(picture.to_str()?));
+	let options: Option<&AnyObject> = None;
+	let error: *mut *mut AnyObject = std::ptr::null_mut();
+	unsafe {
+		let made: Option<Retained<AnyObject>> = msg_send![
+			attachments,
+			attachmentWithIdentifier: &*NSString::from_str("photo"),
+			URL: &*url,
+			options: options,
+			error: error
+		];
+		let made = made?;
+		msg_send![arrays, arrayWithObject: &*made]
+	}
+}
+
+fn post(id: &str, title: &str, body: &str, picture: Option<&Path>) {
 	let (Some(center), Some(content), Some(sounds), Some(requests)) = (
 		center(),
 		make(c"UNMutableNotificationContent"),
@@ -304,13 +458,16 @@ fn post(id: &str, body: &str) {
 		let sound: Option<Retained<AnyObject>> =
 			msg_send![sounds, defaultSound];
 		let _: () =
-			msg_send![&*content, setTitle: &*NSString::from_str("Sniffies")];
+			msg_send![&*content, setTitle: &*NSString::from_str(title)];
 		let _: () = msg_send![&*content, setBody: &*NSString::from_str(body)];
 		let _: () = msg_send![
 			&*content,
 			setThreadIdentifier: &*NSString::from_str("sniffies")
 		];
 		let _: () = msg_send![&*content, setSound: sound.as_deref()];
+		if let Some(picture) = picture.and_then(attachment) {
+			let _: () = msg_send![&*content, setAttachments: &*picture];
+		}
 		let request: Retained<AnyObject> = msg_send![
 			requests,
 			requestWithIdentifier: &*NSString::from_str(&format!("{PREFIX}{id}")),
@@ -407,6 +564,97 @@ fn read_cookies(host: &str, sender: oneshot::Sender<String>) {
 	unsafe {
 		let jar: Retained<AnyObject> = msg_send![&*data, httpCookieStore];
 		let _: () = msg_send![&*jar, getAllCookies: &*read];
+	}
+}
+
+/// His photo as a file iOS can show, or nothing. No cookies: these are public addresses.
+async fn picture(
+	app: &AppHandle,
+	profile: &str,
+	photo: &str,
+) -> Option<PathBuf> {
+	let (sender, receiver) = oneshot::channel();
+	let url = format!("{PHOTOS}/{profile}/{photo}");
+	on_main_thread(app, TAG, move |_| fetch_photo(&url, sender));
+	let bytes = receiver.await.ok().flatten()?;
+	let file = std::env::temp_dir().join(format!("peach-{profile}.jpg"));
+	fs::write(&file, bytes).ok()?;
+	Some(file)
+}
+
+#[link(name = "UIKit", kind = "framework")]
+unsafe extern "C" {
+	/// Autoreleased `NSData`, or null.
+	fn UIImageJPEGRepresentation(
+		image: *mut AnyObject,
+		quality: f64,
+	) -> *mut AnyObject;
+}
+
+fn fetch_photo(url: &str, sender: oneshot::Sender<Option<Vec<u8>>>) {
+	let (Some(url), Some(requests), Some(settings), Some(sessions)) = (
+		NSURL::URLWithString(&NSString::from_str(url)),
+		class(c"NSMutableURLRequest"),
+		class(c"NSURLSessionConfiguration"),
+		class(c"NSURLSession"),
+	) else {
+		return;
+	};
+	let answer: Once<Option<Vec<u8>>> = std::cell::Cell::new(Some(sender));
+	let done = RcBlock::new(
+		move |data: *mut AnyObject,
+		      response: *mut AnyObject,
+		      _: *mut AnyObject| {
+			let Some(sender) = answer.take() else { return };
+			let _ = sender.send(unsafe { jpeg(data, response) });
+		},
+	);
+	unsafe {
+		let request: Retained<AnyObject> =
+			msg_send![requests, requestWithURL: &*url];
+		let _: () =
+			msg_send![&*request, setTimeoutInterval: PHOTO_TIMEOUT_SECONDS];
+		let settings: Retained<AnyObject> =
+			msg_send![settings, ephemeralSessionConfiguration];
+		let session: Retained<AnyObject> =
+			msg_send![sessions, sessionWithConfiguration: &*settings];
+		let task: Retained<AnyObject> = msg_send![
+			&*session,
+			dataTaskWithRequest: &*request,
+			completionHandler: &*done
+		];
+		let _: () = msg_send![&*task, resume];
+		let _: () = msg_send![&*session, finishTasksAndInvalidate];
+	}
+}
+
+/// Sniffies serves WebP, which notifications don't take.
+unsafe fn jpeg(
+	data: *mut AnyObject,
+	response: *mut AnyObject,
+) -> Option<Vec<u8>> {
+	unsafe {
+		let data = data.as_ref()?;
+		let response = response.as_ref()?;
+		let status: isize = msg_send![response, statusCode];
+		let length: usize = msg_send![data, length];
+		if status != 200 || length == 0 || length > PHOTO_MOST_BYTES {
+			return None;
+		}
+		let images = class(c"UIImage")?;
+		let image: Option<Retained<AnyObject>> =
+			msg_send![images, imageWithData: data];
+		let image = image?;
+		let jpeg = UIImageJPEGRepresentation(
+			Retained::as_ptr(&image).cast_mut(),
+			PHOTO_QUALITY,
+		)
+		.as_ref()?;
+		let length: usize = msg_send![jpeg, length];
+		let mut bytes = vec![0_u8; length];
+		let into: *mut std::ffi::c_void = bytes.as_mut_ptr().cast();
+		let _: () = msg_send![jpeg, getBytes: into, length: length];
+		Some(bytes)
 	}
 }
 

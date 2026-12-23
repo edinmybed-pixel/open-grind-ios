@@ -1,4 +1,4 @@
-//! Open Peach: the Sniffies screen and the light/dark switch for native iOS chrome.
+//! Peach: the Sniffies screen and the light/dark switch for native iOS chrome.
 //!
 //! Sniffies runs in its own plain WKWebView, not a Tauri window, so the site has no bridge into the app.
 //! Peach's userscript runs in an isolated script world, like it does under the Userscripts Safari extension.
@@ -70,7 +70,7 @@ const WEB_APP: &str = r#"(function () {
   try { Object.defineProperty(Navigator.prototype, "standalone", { configurable: true, get: function () { return true; } }); } catch (_) {}
 })();"#;
 
-/// Open Peach's two buttons in Sniffies' bottom bar: back to the app, and page size.
+/// Peach's two buttons in Sniffies' bottom bar: back to the app, and page size.
 const BAR: &str = include_str!("peach_sniffies_bar.js");
 
 thread_local! {
@@ -464,6 +464,43 @@ pub(crate) fn sniffies_was_open() -> bool {
 	})
 }
 
+/// New messages, while Ed is elsewhere in the app: Peach can have the reply written before he taps in.
+/// Does nothing when the Sniffies screen hasn't been opened since the app started.
+pub(crate) fn tell_peach(chats: &[(String, String)]) {
+	if chats.is_empty() || sniffies_on_screen() {
+		return;
+	}
+	let chats: Vec<Value> = chats
+		.iter()
+		.map(|(profile, words)| {
+			serde_json::json!({ "profile_id": profile, "preview": words })
+		})
+		.collect();
+	let script = format!(
+		"document.dispatchEvent(new CustomEvent('peach:new-messages', {{ detail: {} }}));",
+		serde_json::json!({ "chats": chats })
+	);
+	SCREEN.with(|screen| {
+		let screen = screen.borrow();
+		let Some(screen) = screen.as_ref() else { return };
+		let page = screen._delegate.ivars();
+		let webview = page.webview.borrow();
+		let Some(webview) = webview.as_ref() else { return };
+		let frame: Option<&AnyObject> = None;
+		let done: Option<&block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>> =
+			None;
+		unsafe {
+			let _: () = msg_send![
+				&**webview,
+				evaluateJavaScript: &*NSString::from_str(&script),
+				inFrame: frame,
+				inContentWorld: &*page.world,
+				completionHandler: done
+			];
+		}
+	});
+}
+
 pub(crate) fn sniffies_on_screen() -> bool {
 	sniffies_was_open() && app_is_active()
 }
@@ -585,7 +622,7 @@ fn exit_button(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
 		let _: () = msg_send![&*button, setImage: image.as_deref(), forState: 0usize];
 		let _: () = msg_send![
 			&*button,
-			setAccessibilityLabel: &*NSString::from_str("Back to Open Peach")
+			setAccessibilityLabel: &*NSString::from_str("Back to Peach")
 		];
 		button.setTintColor(Some(&UIColor::whiteColor()));
 		button.setBackgroundColor(Some(&UIColor::colorWithWhite_alpha(

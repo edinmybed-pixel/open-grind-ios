@@ -1,6 +1,6 @@
 workflows:
   ios-sideload:
-    name: Open Peach sideload IPA
+    name: Peach sideload IPA
     # Free personal tier: Mac mini M2, 500 min/month, 120 min max per build.
     instance_type: mac_mini_m2
     max_build_duration: 120
@@ -142,7 +142,7 @@ workflows:
           git add -A
           git -c user.name=ci -c user.email=ci@localhost commit -m "ci: integrate Peach composer and bump app version"
 
-      - name: Compile the Open Peach iOS app icon
+      - name: Compile the Peach iOS app icon
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR/open-grind"
@@ -166,7 +166,7 @@ workflows:
             fi
           done
           git add -A
-          git -c user.name=ci -c user.email=ci@localhost commit -m "ci: compile Open Peach iOS icon"
+          git -c user.name=ci -c user.email=ci@localhost commit -m "ci: compile Peach iOS icon"
 
       - name: Build sideload IPA (nix run .#build-ios)
         script: |
@@ -190,14 +190,14 @@ workflows:
           ipa="${ipas[0]}"
           out="$CM_BUILD_DIR/out"
           mkdir -p "$out"
-          cp "$ipa" "$out/Open-Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
+          cp "$ipa" "$out/Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
           check="$(mktemp -d)"
           unzip -q "$ipa" -d "$check"
           app=$(find "$check/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
           exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
           test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "$PEACH_SHORT_VERSION"
           test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$PEACH_BUILD_CODE"
-          test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = "Open Peach"
+          test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = "Peach"
           test -s "$app/Assets.car"
           # Fail the build rather than deliver an IPA without the Peach UI.
           grep -R -lF 'peach-composer-trigger' build > "$out/peach-bundle-proof.txt"
@@ -208,7 +208,7 @@ workflows:
           echo "Peach composer marker verified in compiled frontend"
 
           {
-            echo "IPA: Open-Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
+            echo "IPA: Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
             echo "display name: $(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")"
             echo "upstream: $UPSTREAM_SHA"
             echo "size: $(stat -f %z "$ipa") bytes"
