@@ -54,3 +54,8 @@ test("settings validate choice lists and persist without breaking when storage i
 		else delete globalThis.localStorage;
 	}
 });
+test("a given list (Needs Reply or skipped guys) includes chats already opened, and only those", () => {
+	const rows = [row("opened", 3, {}, {unreadCount: 0}), row("unread", 2), row("muted", 1, {}, {muted: true})];
+	assert.deepEqual(evaluateQueue(rows, 1, DEFAULT_QUEUE_OPTIONS, null, new Map(), now, new Set(["opened", "muted"])).eligible, ["opened"]);
+	assert.deepEqual(evaluateQueue(rows, 1, DEFAULT_QUEUE_OPTIONS, null, new Map(), now, null).eligible, ["unread"]);
+});

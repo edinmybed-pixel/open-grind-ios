@@ -16,7 +16,7 @@ export function patchFilters(source) {
 }
 
 export function patchList(source) {
-  source = replaceOnce(source, 'import { onDestroy, tick } from "svelte";', 'import { onDestroy, tick } from "svelte";\n\timport { getConversationMessages } from "#lib/api/messaging/messages.ts";\n\timport { emptyReplyScan, NeedsReplyIndex, type ReplyScanState } from "#lib/peach-needs-reply.ts";');
+  source = replaceOnce(source, 'import { onDestroy, tick } from "svelte";', 'import { onDestroy, tick } from "svelte";\n\timport { getConversationMessages } from "#lib/api/messaging/messages.ts";\n\timport { emptyReplyScan, NeedsReplyIndex, type ReplyScanState } from "#lib/peach-needs-reply.ts";\n\timport { peachPlay } from "#lib/peach-play.svelte.ts";');
   source = replaceOnce(source,
     '\tconst conversations: ConversationsState = getConversations();',
     `\tconst conversations: ConversationsState = getConversations();
@@ -39,6 +39,10 @@ export function patchList(source) {
 		const result = replyScan.results.get(data.conversationId);
 		return result?.activity === data.lastActivityTimestamp && result.direction === "incoming";
 	}) : conversations.entries);
+	// Play goes through this list while the filter is on.
+	$effect(() => {
+		peachPlay.owed = needsReply ? new Set(visibleEntries.map((entry) => entry.data.conversationId)) : null;
+	});
 	function setNeedsReply(value: boolean) {
 		needsReply = value;
 		if (value && conversations.filters.value.unread) conversations.setFilters({ unread: false });

@@ -68,12 +68,14 @@ export function evaluateQueue(
 	current: string | null,
 	seen: ReadonlyMap<string, number>,
 	now: number,
+	/** Only these chats, read or not (Needs Reply, or the guys Ed skipped). Otherwise: unread chats. */
+	only: ReadonlySet<string> | null = null,
 ) {
 	const eligible: { id: string; activity: number; distance: number | null }[] = [];
 	const held = { tooFar: 0, unknownDistance: 0, offline: 0 };
 	let candidates = 0;
 	for (const row of rows) {
-		if (row.unreadCount <= 0 || row.muted || row.conversationId === current ||
+		if ((only ? !only.has(row.conversationId) : row.unreadCount <= 0) || row.muted || row.conversationId === current ||
 			row.lastActivityTimestamp <= (seen.get(row.conversationId) ?? -1)) continue;
 		candidates++;
 		const person = counterpart(row, ourProfileId);

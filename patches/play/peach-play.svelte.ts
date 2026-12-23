@@ -15,11 +15,18 @@ type Thread = Pick<ConversationState, "conversationId" | "ourProfileId" | "messa
 type Ready = { messageId: string; reply: string | null };
 
 const REPLY_TIMEOUT_MS = 30_000;
+const NOBODY: ReadonlyMap<string, number> = new Map();
 
 class PeachPlay {
 	mode = $state<Mode>("stopped");
 	current = $state<string | null>(null);
 	queueOptions = $state<QueueOptions>(loadQueueOptions());
+	/** Set by the inbox while Needs Reply is on: everyone who spoke last, opened or not. Play goes through these. */
+	owed = $state.raw<ReadonlySet<string> | null>(null);
+	/** Guys Ed skipped, with how new their chat was then: answering one takes him off. */
+	#skipped = $state.raw<ReadonlyMap<string, number>>(new Map());
+	/** Going back over the skipped ones: only these. */
+	#again = $state.raw<ReadonlySet<string> | null>(null);
 	#ready = new Map<string, Ready>();
 	/** Chats already opened this run, with how new they were: not offered again until he writes. */
 	#seen = new Map<string, number>();
@@ -27,7 +34,7 @@ class PeachPlay {
 
 	/** Queue admission is synchronous: the inbox already includes distance and presence. */
 	queue(conversations: ConversationsState) {
-		return evaluateQueue(conversations.entries.map(({ data }) => data), conversations.ourProfileId, this.queueOptions, this.current, this.#seen, Date.now());
+		return evaluateQueue(conversations.entries.map(({ data }) => data), conversations.ourProfileId, this.queueOptions, this.current, this.mode === "stopped" ? NOBODY : this.#seen, Date.now(), this.#again ?? this.owed);
 	}
 
 	waiting(conversations: ConversationsState): string[] {
@@ -39,7 +46,41 @@ class PeachPlay {
 		saveQueueOptions(this.queueOptions);
 	}
 
+	/** Skipped and still unanswered. */
+	skipped(conversations: ConversationsState): string[] {
+		return conversations.entries
+			.filter(({ data }) => {
+				const then = this.#skipped.get(data.conversationId);
+				return then !== undefined && (data.lastActivityTimestamp === then || data.unreadCount > 0);
+			})
+			.map(({ data }) => data.conversationId);
+	}
+
+	/** On to the next guy. This one gets nothing, and keeps his place in the skipped list. */
+	async skip(conversations: ConversationsState): Promise<void> {
+		const row = conversations.entries.find(({ data }) => data.conversationId === this.current);
+		if (row) this.#skipped = new Map(this.#skipped).set(row.data.conversationId, row.data.lastActivityTimestamp);
+		await this.next(conversations);
+	}
+
+	async goBack(conversations: ConversationsState): Promise<void> {
+		const ids = this.skipped(conversations);
+		if (ids.length === 0) return;
+		for (const id of ids) this.#seen.delete(id);
+		this.#again = new Set(ids);
+		this.current = null;
+		this.mode = "playing";
+		await this.next(conversations);
+	}
+
 	play(conversations: ConversationsState): void {
+		if (this.mode === "stopped") {
+			// A fresh run.
+			this.#seen.clear();
+			this.#ready.clear();
+			this.#skipped = new Map();
+			this.#again = null;
+		}
 		this.mode = "playing";
 		if (this.current === null) void this.next(conversations);
 	}
@@ -51,20 +92,29 @@ class PeachPlay {
 	stop(): void {
 		this.mode = "stopped";
 		this.current = null;
-		this.#ready.clear();
+		this.#again = null;
+		// Skipped guys keep their replies for Go back.
+		for (const id of this.#ready.keys()) if (!this.#skipped.has(id)) this.#ready.delete(id);
 	}
 
 	async next(conversations: ConversationsState): Promise<void> {
 		const queue = this.queue(conversations);
 		const id = queue.eligible[0];
 		if (id === undefined) {
+			const left = this.skipped(conversations).length;
 			this.stop();
-			toast(queue.candidates > 0 ? "No chats match your queue settings." : "All caught up");
+			// Go back shows up on the bar with the count; a toast would sit on top of it.
+			if (left === 0) toast(queue.candidates > 0 ? "No chats match your queue settings." : "All caught up");
 			await goto("/chat", { replace: true });
 			return;
 		}
 		const inChat = this.current !== null;
 		this.#seen.set(id, conversations.entries.find(({ data }) => data.conversationId === id)?.data.lastActivityTimestamp ?? Date.now());
+		if (this.#skipped.has(id)) {
+			const rest = new Map(this.#skipped);
+			rest.delete(id);
+			this.#skipped = rest;
+		}
 		this.current = id;
 		if (this.mode === "stopped") this.mode = "playing";
 		await goto(`/chat/${id}`, { replace: inChat });

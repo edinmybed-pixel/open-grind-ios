@@ -19,6 +19,8 @@
 	const queue = $derived(peachPlay.queue(conversations));
 	const waiting = $derived(queue.eligible.length);
 	const held = $derived(queue.held.tooFar + queue.held.unknownDistance + queue.held.offline);
+	const skipped = $derived(peachPlay.skipped(conversations).length);
+	const answered = $derived(chat !== undefined && chat.messages[0]?.senderId === chat.ourProfileId);
 	let optionsOpen = $state(false);
 	const here = $derived(chat === undefined || peachPlay.current === chat.conversationId);
 	const visible = $derived(chat === undefined ? true : peachPlay.mode !== "stopped" && here);
@@ -73,7 +75,7 @@
 	function next() {
 		// Peach's own unsent draft doesn't stay behind in his chat.
 		if (written && composer?.peachDraft() === written) composer.peachSetDraft("");
-		void peachPlay.next(conversations);
+		void (answered ? peachPlay.next(conversations) : peachPlay.skip(conversations));
 	}
 </script>
 
@@ -131,7 +133,11 @@
 		{/if}
 		{#if chat}
 			<button type="button" class="flex h-10 items-center gap-1.5 rounded-full px-3 font-semibold" onclick={next}>
-				{writing ? "Writing" : waiting ? "Next" : "Done"}<SkipForwardIcon size={18} weight="fill" />
+				{#if writing}<span class="font-normal text-muted-foreground">Writing</span>{/if}{answered ? (waiting ? "Next" : "Done") : "Skip"}<SkipForwardIcon size={18} weight="fill" />
+			</button>
+		{:else if skipped && peachPlay.mode !== "playing"}
+			<button type="button" class="flex h-10 items-center gap-1.5 rounded-full px-3 font-semibold whitespace-nowrap" aria-label={`Go back over ${skipped} skipped`} onclick={() => void peachPlay.goBack(conversations)}>
+				Go back<span class="opacity-70">{skipped}</span>
 			</button>
 		{/if}
 	</div>

@@ -38,7 +38,7 @@ test("Peach Play walks unread chats with replies written, and sends nothing itse
 	const firstText = await box.inputValue();
 	const visited = [first];
 	for (let i = 0; i < 12; i++) {
-		const next = page.locator('[data-slot="peach-play"]').last().getByRole("button", { name: /Next|Done|Writing/ });
+		const next = page.locator('[data-slot="peach-play"]').last().getByRole("button", { name: /Skip|Next|Done/ });
 		await next.click();
 		await page.waitForTimeout(900);
 		if (/\/chat$/.test(page.url())) break;
@@ -49,5 +49,28 @@ test("Peach Play walks unread chats with replies written, and sends nothing itse
 	console.log("visited", visited.length, "asked", asked.length, "first", firstText);
 	await expect(page).toHaveURL(/\/chat$/);
 	expect(new Set(asked.map((a) => a.profile_id)).size).toBe(asked.length);
-	await expect(page.getByText("All caught up")).toBeVisible();
+
+	// Go back: the same guys, with the replies already written.
+	const back = page.locator('[data-slot="peach-play"]').getByRole("button", { name: /Go back over/ });
+	await expect(back).toBeVisible();
+	await page.screenshot({ path: "/tmp/bt/g3.png" });
+	const askedBefore = asked.length;
+	await back.click();
+	await expect(page).toHaveURL(/\/chat\/.+/);
+	expect(visited).toContain(page.url());
+	await expect(page.getByRole("textbox").last()).toHaveValue(/^reply \d+ for grindr:/);
+	expect(asked.length).toBe(askedBefore);
+	await page.screenshot({ path: "/tmp/bt/g4.png" });
+
+	// Stop, then Play the Needs Reply list: chats already opened count too.
+	await page.locator('[data-slot="peach-play"]').last().getByRole("button", { name: "Stop" }).click();
+	await page.goto("/chat");
+	await page.getByRole("button", { name: "Needs Reply" }).click();
+	await expect(page.getByText("Checking who messaged last")).toHaveCount(0, { timeout: 30_000 });
+	await page.waitForTimeout(800);
+	await page.screenshot({ path: "/tmp/bt/g5.png" });
+	const rows = await page.locator("[data-conversation-id]").count();
+	const label = await page.locator('[data-slot="peach-play"]').getByRole("button", { name: /Play/ }).innerText();
+	console.log("needs reply rows", rows, "play", label);
+	expect(rows).toBeGreaterThan(0);
 });
