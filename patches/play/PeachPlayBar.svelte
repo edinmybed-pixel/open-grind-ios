@@ -8,6 +8,7 @@
 
 	import { getConversations } from "#lib/chat/conversations-context.svelte.ts";
 	import { peachPlay } from "#lib/peach-play.svelte.ts";
+	import { DISTANCE_STOPS, OFFLINE_STOPS, OFFLINE_LABELS, type QueueOptions } from "#lib/peach-queue-options.ts";
 	import type { ConversationState } from "./[conversationId]/conversation-state.svelte";
 
 	type Composer = { peachDraft(): string; peachDisabled(): boolean; peachSetDraft(text: string): void };
@@ -15,9 +16,12 @@
 	let { chat, composer, bottom = 0 }: { chat?: ConversationState; composer?: Composer; bottom?: number } = $props();
 
 	const conversations = getConversations();
-	const waiting = $derived(peachPlay.waiting(conversations).length);
+	const queue = $derived(peachPlay.queue(conversations));
+	const waiting = $derived(queue.eligible.length);
+	const held = $derived(queue.held.tooFar + queue.held.unknownDistance + queue.held.offline);
+	let optionsOpen = $state(false);
 	const here = $derived(chat === undefined || peachPlay.current === chat.conversationId);
-	const visible = $derived(chat === undefined ? waiting > 0 || peachPlay.mode !== "stopped" : peachPlay.mode !== "stopped" && here);
+	const visible = $derived(chat === undefined ? true : peachPlay.mode !== "stopped" && here);
 	let writing = $state(false);
 	let written = "";
 	let openedOn: string | undefined;
@@ -82,12 +86,48 @@
 		{#if peachPlay.mode === "playing"}
 			<button type="button" class="flex size-10 items-center justify-center rounded-full" aria-label="Pause" onclick={() => peachPlay.pause()}><PauseIcon size={20} weight="fill" /></button>
 		{:else}
-			<button type="button" class="flex h-10 items-center gap-2 rounded-full bg-primary px-4 font-semibold text-primary-foreground" onclick={() => peachPlay.play(conversations)}>
+			<button type="button" class="flex h-10 items-center gap-2 rounded-full bg-primary px-4 font-semibold text-primary-foreground" onclick={() => peachPlay.play(conversations)} disabled={!chat && waiting === 0}>
 				<PlayIcon size={18} weight="fill" />{peachPlay.mode === "paused" ? "Resume" : "Play"}{#if !chat && waiting}<span class="opacity-70">{waiting}</span>{/if}
 			</button>
 		{/if}
 		{#if peachPlay.mode !== "stopped"}
 			<button type="button" class="flex size-10 items-center justify-center rounded-full" aria-label="Stop" onclick={() => peachPlay.stop()}><StopIcon size={20} weight="fill" /></button>
+		{/if}
+		<button type="button" aria-label="Queue settings" aria-expanded={optionsOpen} class="flex h-10 items-center rounded-full px-3 text-sm font-medium" onclick={() => { optionsOpen = !optionsOpen; }}>Queue</button>
+		{#if optionsOpen}
+			<section aria-label="Queue settings" style={chat ? "right:0" : "left:50%;transform:translateX(-50%)"} class="absolute bottom-full mb-2 w-[min(300px,85vw)] rounded-2xl bg-popover p-4 text-popover-foreground shadow-xl ring-1 ring-border">
+				<div class="mb-3 flex items-center justify-between gap-2">
+					<h2 class="font-semibold">Queue settings</h2>
+					<button type="button" class="px-3 py-2 text-sm font-semibold text-primary" onclick={() => { optionsOpen = false; }}>Done</button>
+				</div>
+				<div class="grid gap-3 text-sm">
+					<label class="flex items-center justify-between gap-3">
+						<span>Skip guys past</span>
+						<select class="rounded-lg bg-input p-2" value={peachPlay.queueOptions.distanceMiles} onchange={(event) => peachPlay.setQueueOptions({ distanceMiles: Number(event.currentTarget.value) })}>
+							{#each DISTANCE_STOPS as miles (miles)}
+								<option value={miles}>{miles ? miles + " mi" : "Off (50+ mi)"}</option>
+							{/each}
+						</select>
+					</label>
+					<label class="flex items-center justify-between gap-3">
+						<span>Skip guys offline over</span>
+						<select class="rounded-lg bg-input p-2" value={peachPlay.queueOptions.offlineHours} onchange={(event) => peachPlay.setQueueOptions({ offlineHours: Number(event.currentTarget.value) })}>
+							{#each OFFLINE_STOPS as hours, i (hours)}
+								<option value={hours}>{OFFLINE_LABELS[i]}</option>
+							{/each}
+						</select>
+					</label>
+					<label class="flex items-center justify-between gap-3">
+						<span>Queue order</span>
+						<select class="rounded-lg bg-input p-2" value={peachPlay.queueOptions.order} onchange={(event) => peachPlay.setQueueOptions({ order: event.currentTarget.value as QueueOptions["order"] })}>
+							<option value="newest">Newest first</option>
+							<option value="nearest">Nearest first</option>
+						</select>
+					</label>
+					<p aria-live="polite" class="text-xs text-muted-foreground">{waiting} ready{#if held} · {held} held{/if}{#if queue.held.tooFar} · {queue.held.tooFar} too far{/if}{#if queue.held.offline} · {queue.held.offline} offline{/if}{#if queue.held.unknownDistance} · {queue.held.unknownDistance} distance unknown{/if}</p>
+					{#if peachPlay.queueOptions.distanceMiles || peachPlay.queueOptions.offlineHours}<p class="text-xs text-muted-foreground">Unknown distance is held when a distance limit is on. Unknown offline time is never skipped.</p>{/if}
+				</div>
+			</section>
 		{/if}
 		{#if chat}
 			<button type="button" class="flex h-10 items-center gap-1.5 rounded-full px-3 font-semibold" onclick={next}>
