@@ -4,6 +4,7 @@
 // No token or conversation data is written by this installer.
 import fs from "node:fs";
 import path from "node:path";
+import { installNeedsReply } from "./needs-reply/install.mjs";
 const root = path.resolve(process.argv[2] || ".");
 const dir = path.join(root, "src/routes/(protected)/chat/[conversationId]/message-composer");
 const composer = path.join(dir, "MessageComposer.svelte");
@@ -1289,3 +1290,6 @@ function wordsUnderMedia(body: unknown): string {
   fs.writeFileSync(inboxPath, inbox);
 }
 console.log("Peach Play installed for the Grindr inbox.");
+
+installNeedsReply(root);
+console.log("Peach Needs Reply inbox filter installed.");
