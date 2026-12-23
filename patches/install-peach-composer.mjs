@@ -1258,3 +1258,34 @@ function matchNativeChrome(skin: PeachSkinId) {
   fs.writeFileSync(path.join(root, "src/lib/peach-appearance.ts"), a);
 }
 console.log("Peach Undo, gap-only times, Sniffies screen and light keyboard installed.");
+
+// Play, pause, stop and Next for the Grindr inbox (patches/play). Ed still sends every message himself.
+{
+  // Words written under a photo or an album are words too.
+  const replySource = fs.readFileSync(clientPath, "utf8");
+  const oldText = '"text" in m.body && typeof m.body.text === "string" ? m.body.text : "";';
+  fs.writeFileSync(clientPath, replaceOnce(replySource, oldText, oldText.replace(': "";', ': wordsUnderMedia(m.body);'))
+    + `
+function wordsUnderMedia(body: unknown): string {
+  if (!body || typeof body !== "object") return "";
+  const b = body as Record<string, unknown>;
+  const words = b.photoContentReply ?? b.albumContentReply;
+  return typeof words === "string" ? words : "";
+}
+`);
+  const from = (name) => fs.readFileSync(new URL("./play/" + name, import.meta.url), "utf8");
+  fs.writeFileSync(path.join(root, "src/lib/peach-play.svelte.ts"), from("peach-play.svelte.ts"));
+  const chatDir = path.join(root, "src/routes/(protected)/chat");
+  fs.writeFileSync(path.join(chatDir, "PeachPlayBar.svelte"), from("PeachPlayBar.svelte"));
+  const screenPath = path.join(chatDir, "[conversationId]/ConversationScreen.svelte");
+  let screen = fs.readFileSync(screenPath, "utf8");
+  screen = replaceOnce(screen, '\timport ConversationMessages from "./messages/ConversationMessages.svelte";', '\timport ConversationMessages from "./messages/ConversationMessages.svelte";\n\timport PeachPlayBar from "../PeachPlayBar.svelte";');
+  screen = replaceOnce(screen, "\t<MessageComposer\n", "\t{#if !leaving}<PeachPlayBar chat={conversationState} {composer} bottom={composerHeight} />{/if}\n\t<MessageComposer\n");
+  fs.writeFileSync(screenPath, screen);
+  const inboxPath = path.join(chatDir, "+layout@(protected).svelte");
+  let inbox = fs.readFileSync(inboxPath, "utf8");
+  inbox = replaceOnce(inbox, '\timport ConversationsList from "./ConversationsList.svelte";', '\timport ConversationsList from "./ConversationsList.svelte";\n\timport PeachPlayBar from "./PeachPlayBar.svelte";');
+  inbox = replaceOnce(inbox, '\t\t\t\t\t<ConversationsList {covered} filtersLocked={uncovering} />\n', '\t\t\t\t\t<ConversationsList {covered} filtersLocked={uncovering} />\n\t\t\t\t\t{#if !covered}<PeachPlayBar />{/if}\n');
+  fs.writeFileSync(inboxPath, inbox);
+}
+console.log("Peach Play installed for the Grindr inbox.");
