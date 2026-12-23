@@ -1118,6 +1118,12 @@ console.log("Instant send button installed.");
             peach_native::peach_sniffies_chat,
             #[cfg(target_os = "ios")]
             peach_alerts::peach_sniffies_wanted,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_offered,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_accept,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_declined,
 `);
   // Sniffies alerts: start with the app, share its one background refresh, show while open, and open on tap.
   peachPatch("src-tauri/src/lib.rs", '            api::push::ios::install();\n', '            api::push::ios::install();\n            #[cfg(target_os = "ios")]\n            peach_alerts::install(app.handle());\n');
@@ -1143,6 +1149,11 @@ console.log("Instant send button installed.");
 				Some(IosDelivery::Direct) => direct::tapped(response),
 `);
   peachPatch("src-tauri/src/background_task/ios.rs", '\t\t\t\t\t\t|mtm, _| backgrounded(mtm),\n', '\t\t\t\t\t\t|mtm, _| {\n\t\t\t\t\t\t\tcrate::peach_alerts::left(mtm);\n\t\t\t\t\t\t\tbackgrounded(mtm);\n\t\t\t\t\t\t},\n');
+  // Links from the Peach Alerts web app: its own scheme, so a stock Open Grind on the same phone can't catch them.
+  for (const plist of ["src-tauri/Info.ios.plist", "src-tauri/gen/apple/open-grind_iOS/Info.plist"]) {
+    peachPatch(plist, '\t\t\t\t<string>opengrind</string>\n', '\t\t\t\t<string>opengrind</string>\n\t\t\t\t<string>peachapp</string>\n');
+  }
+  peachPatch("src-tauri/src/api/push/helper/ios.rs", '\ttao::platform::ios::set_open_url_handler(move |url| {\n', '\ttao::platform::ios::set_open_url_handler(move |url| {\n\t\tif crate::peach_alerts::opened(url) {\n\t\t\treturn;\n\t\t}\n');
   // Without this key iOS kills the app when a page offers "Take Photo".
   peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Open Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
   fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
@@ -1180,7 +1191,26 @@ async function peachToken(): Promise<string | null> {
 /** A tapped Sniffies alert opens its chat, also when the tap is what started the app. */
 export function followSniffiesAlerts(): () => void {
 	if (currentPlatform() !== "ios") return () => {};
+	const connect = async () => {
+		const waiting = "peach-push";
+		toast.loading("Signing up for Sniffies alerts", { id: waiting, duration: Infinity });
+		try {
+			await invoke("peach_push_accept");
+			toast.success("Sniffies alerts are on. Peach Alerts will show them.", { id: waiting, duration: 6000 });
+		} catch (error) {
+			toast.error(String(error), { id: waiting, duration: 12000, action: { label: "Try again", onClick: () => void connect() } });
+		}
+	};
 	const open = async () => {
+		if (await invoke<boolean>("peach_push_offered")) {
+			toast("Send your Sniffies alerts to Peach Alerts?", {
+				id: "peach-push",
+				description: "Only say yes if you just tapped Connect there.",
+				duration: Infinity,
+				action: { label: "Turn on", onClick: (event: MouseEvent) => { event.preventDefault(); void connect(); } },
+				cancel: { label: "No", onClick: () => void invoke("peach_push_declined").catch(console.error) },
+			});
+		}
 		const profile = await invoke<string | null>("peach_sniffies_wanted");
 		if (profile === null) return;
 		await openSniffies();

@@ -508,7 +508,7 @@ fn own_data_store() -> Option<Retained<AnyObject>> {
 	}
 }
 
-fn close() {
+pub(crate) fn close() {
 	let controller = SCREEN.with(|screen| {
 		screen.borrow().as_ref().map(|screen| screen.controller.clone())
 	});

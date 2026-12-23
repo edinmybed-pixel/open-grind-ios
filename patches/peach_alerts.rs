@@ -3,6 +3,10 @@
 //! A sideloaded copy has no push permission, so nothing can wake it the moment a message lands. Instead the
 //! app asks Sniffies what changed since last time, with the login of the Sniffies screen, and posts a local
 //! notification: every few minutes while the app is open, and whenever iOS grants a background refresh.
+//!
+//! The Peach Alerts web app covers the rest. It can get real push, so it hands its push address over with a
+//! `peachapp://push` link, this file gives that address to Sniffies, and a tapped alert comes back as
+//! `peachapp://sniffies?profile=…`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
@@ -19,11 +25,11 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSString, NSURL};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
-use crate::peach_native::{class, make, site_data, sniffies_on_screen, sniffies_was_open};
+use crate::peach_native::{class, close, make, site_data, sniffies_on_screen, sniffies_was_open};
 use crate::uikit::on_main_thread;
 
 const TAG: &str = "peach-alerts";
@@ -39,12 +45,22 @@ const MOST_REMEMBERED: usize = 300;
 const PREVIEW_LENGTH: usize = 140;
 const UTF8: usize = 4;
 const ALERT_SOUND_BADGE: usize = 0b111;
+const LINK_PUSH: &str = "peachapp://push?s=";
+const LINK_CHAT: &str = "peachapp://sniffies";
+/// Peach Alerts only runs from the iPhone Home Screen, so its address is always one of Apple's.
+const APPLE_PUSH: &str = "https://web.push.apple.com/";
+const LONGEST_SIGNUP: usize = 4096;
+const SIGN_UP_AGAIN_MS: i64 = 24 * 60 * 60 * 1000;
+/// After a tap on a real push alert, these local ones would only repeat it.
+const PUSH_TRUSTED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static CHECKING: AtomicBool = AtomicBool::new(false);
 /// A tapped alert waiting for the app to open the Sniffies screen: the profile to show, or empty.
 static WANTED: Mutex<Option<String>> = Mutex::new(None);
+/// A push address waiting for his yes. Any app can open a link, so it is never used without asking.
+static OFFERED: Mutex<Option<Value>> = Mutex::new(None);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,6 +71,12 @@ struct State {
 	since: i64,
 	/// Conversation id to the time of the message already announced.
 	announced: HashMap<String, String>,
+	/// The push address of Peach Alerts, once he said yes to it.
+	push: Option<Value>,
+	/// When Sniffies last accepted that address.
+	push_signed_up: i64,
+	/// When he last tapped an alert that came through it.
+	push_tapped: i64,
 }
 
 struct Alert {
@@ -152,6 +174,7 @@ pub fn install(app: &AppHandle) {
 		loop {
 			tokio::time::sleep(EVERY).await;
 			check().await;
+			sign_up_again().await;
 		}
 	});
 }
@@ -223,7 +246,7 @@ async fn look(state: State) {
 				.insert(alert.conversation.clone(), alert.at.clone());
 		}
 	});
-	if !alerts.is_empty() {
+	if !alerts.is_empty() && now_ms() - state.push_tapped > PUSH_TRUSTED_MS {
 		on_main_thread(app, TAG, move |_| announce(&alerts));
 	}
 }
@@ -258,9 +281,7 @@ fn fresh(answer: &Value, announced: &HashMap<String, String>) -> Vec<Alert> {
 			let author = last.get("author");
 			let profile = text(author)
 				.or_else(|| text(author.and_then(|author| author.get("_id"))))
-				.filter(|id| {
-					id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit())
-				});
+				.filter(|id| is_profile(id));
 			let body = text(last.get("body")).map(str::trim).unwrap_or("");
 			Some(Alert {
 				conversation: id.to_owned(),
@@ -335,13 +356,181 @@ pub fn tapped(id: &str) -> bool {
 	let Some(profile) = id.strip_prefix(PREFIX) else {
 		return false;
 	};
-	let profile = if profile.len() == 24 { profile } else { "" };
+	want(profile);
+	true
+}
+
+fn want(profile: &str) {
+	let profile = if is_profile(profile) { profile } else { "" };
 	*WANTED.lock().unwrap_or_else(|error| error.into_inner()) =
 		Some(profile.to_owned());
+	tell_app();
+}
+
+fn tell_app() {
 	if let Some(app) = APP.get() {
 		let _ = app.emit(EVENT, ());
 	}
+}
+
+fn is_profile(id: &str) -> bool {
+	id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// True when the link came from Peach Alerts.
+pub fn opened(url: &str) -> bool {
+	if let Some(packed) = url.strip_prefix(LINK_PUSH) {
+		if let Some(address) = push_address(packed) {
+			*OFFERED.lock().unwrap_or_else(|error| error.into_inner()) =
+				Some(address);
+			// The question shows in the app itself, which the Sniffies screen would cover.
+			if let Some(app) = APP.get() {
+				on_main_thread(app, TAG, |_| close());
+			}
+			tell_app();
+		}
+		return true;
+	}
+	let Some(rest) = url.strip_prefix(LINK_CHAT) else {
+		return false;
+	};
+	let profile = rest
+		.trim_start_matches('/')
+		.strip_prefix("?profile=")
+		.unwrap_or("");
+	if is_profile(profile) {
+		change(|state| state.push_tapped = now_ms());
+	}
+	want(profile);
 	true
+}
+
+/// Only the fields Sniffies' own site sends, and only an address at Apple.
+fn push_address(packed: &str) -> Option<Value> {
+	if packed.len() > LONGEST_SIGNUP {
+		return None;
+	}
+	let bytes = URL_SAFE_NO_PAD.decode(packed).ok()?;
+	let sent: Value = serde_json::from_slice(&bytes).ok()?;
+	let endpoint = text(sent.get("endpoint"))?;
+	if !endpoint.starts_with(APPLE_PUSH) {
+		return None;
+	}
+	let p256dh = text(sent.pointer("/keys/p256dh"))?;
+	let auth = text(sent.pointer("/keys/auth"))?;
+	Some(json!({
+		"endpoint": endpoint,
+		"expirationTime": null,
+		"keys": { "p256dh": p256dh, "auth": auth }
+	}))
+}
+
+/// Whether Peach Alerts is waiting for a yes.
+#[tauri::command]
+pub fn peach_push_offered() -> bool {
+	OFFERED
+		.lock()
+		.unwrap_or_else(|error| error.into_inner())
+		.is_some()
+}
+
+#[tauri::command]
+pub fn peach_push_declined() {
+	*OFFERED.lock().unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+/// He said yes: give the address to Sniffies, with the login of the Sniffies screen.
+#[tauri::command]
+pub async fn peach_push_accept(app: AppHandle) -> Result<(), String> {
+	let offered = OFFERED
+		.lock()
+		.unwrap_or_else(|error| error.into_inner())
+		.clone();
+	let address = offered.ok_or("Tap Connect in Peach Alerts again")?;
+	sign_up(&app, &address).await?;
+	change(|state| {
+		state.push = Some(address);
+		state.push_signed_up = now_ms();
+	});
+	peach_push_declined();
+	Ok(())
+}
+
+async fn sign_up(app: &AppHandle, address: &Value) -> Result<(), String> {
+	let host = read().host;
+	if host.is_empty() {
+		return Err("Log in on the Sniffies tab first, then try again".into());
+	}
+	send(
+		app,
+		&host,
+		"POST",
+		"/api/notifications/subscribe",
+		address,
+	)
+	.await?;
+	// The switch in Sniffies' own notification settings. Off means it sends nothing to any address.
+	send(
+		app,
+		&host,
+		"PUT",
+		"/api/visitor/current/options",
+		&json!({ "allowWebPush": true }),
+	)
+	.await
+}
+
+/// Sniffies drops addresses, on a logout for one, so repeat the signup once a day.
+async fn sign_up_again() {
+	let state = read();
+	let (Some(app), Some(address)) = (APP.get(), &state.push) else {
+		return;
+	};
+	if state.host.is_empty()
+		|| now_ms() - state.push_signed_up < SIGN_UP_AGAIN_MS
+	{
+		return;
+	}
+	let done = send(
+		app,
+		&state.host,
+		"POST",
+		"/api/notifications/subscribe",
+		address,
+	)
+	.await;
+	match done {
+		Ok(()) => change(|state| state.push_signed_up = now_ms()),
+		Err(error) => tracing::warn!("[{TAG}] push signup: {error}"),
+	}
+}
+
+async fn send(
+	app: &AppHandle,
+	host: &str,
+	method: &'static str,
+	path: &str,
+	body: &Value,
+) -> Result<(), String> {
+	let cookies = cookies_for(app, host)
+		.await
+		.ok_or("Log in on the Sniffies tab first, then try again")?;
+	let (sender, receiver) = oneshot::channel();
+	let url = format!("https://{host}{path}");
+	let body = body.to_string();
+	on_main_thread(app, TAG, move |_| {
+		fetch(&url, &cookies, Some((method, &body)), sender);
+	});
+	match receiver.await {
+		Ok(Ok(_)) => Ok(()),
+		Ok(Err(0)) | Err(_) => Err("Couldn't reach Sniffies".into()),
+		Ok(Err(401 | 403)) => {
+			Err("Sniffies wants you to log in again on the Sniffies tab".into())
+		}
+		Ok(Err(status)) => {
+			Err(format!("Sniffies said no to the signup ({status})"))
+		}
+	}
 }
 
 /// The chat a tapped alert asked for, once.
@@ -359,19 +548,26 @@ async fn ask_sniffies(app: &AppHandle, state: &State) -> Option<String> {
 	} else {
 		state.host.clone()
 	};
-	let (sender, receiver) = oneshot::channel();
-	let cookie_host = host.clone();
-	on_main_thread(app, TAG, move |_| read_cookies(&cookie_host, sender));
-	let cookies = receiver.await.ok().filter(|cookies| !cookies.is_empty())?;
+	let cookies = cookies_for(app, &host).await?;
 
 	let (sender, receiver) = oneshot::channel();
 	let url = format!(
 		"https://{host}/api/v2/refresh/chat-data?timeThreshold={}",
 		state.since
 	);
-	on_main_thread(app, TAG, move |_| fetch(&url, &cookies, sender));
-	receiver.await.ok().flatten()
+	on_main_thread(app, TAG, move |_| fetch(&url, &cookies, None, sender));
+	receiver.await.ok()?.ok()
 }
+
+async fn cookies_for(app: &AppHandle, host: &str) -> Option<String> {
+	let (sender, receiver) = oneshot::channel();
+	let host = host.to_owned();
+	on_main_thread(app, TAG, move |_| read_cookies(&host, sender));
+	receiver.await.ok().filter(|cookies| !cookies.is_empty())
+}
+
+/// What Sniffies answered, or its error status. 0 when it never answered.
+type Answer = Result<String, isize>;
 
 type Once<T> = std::cell::Cell<Option<oneshot::Sender<T>>>;
 
@@ -410,7 +606,12 @@ fn read_cookies(host: &str, sender: oneshot::Sender<String>) {
 	}
 }
 
-fn fetch(url: &str, cookies: &str, sender: oneshot::Sender<Option<String>>) {
+fn fetch(
+	url: &str,
+	cookies: &str,
+	change: Option<(&str, &str)>,
+	sender: oneshot::Sender<Answer>,
+) {
 	let (Some(url), Some(requests), Some(settings), Some(sessions)) = (
 		NSURL::URLWithString(&NSString::from_str(url)),
 		class(c"NSMutableURLRequest"),
@@ -419,7 +620,7 @@ fn fetch(url: &str, cookies: &str, sender: oneshot::Sender<Option<String>>) {
 	) else {
 		return;
 	};
-	let answer: Once<Option<String>> = std::cell::Cell::new(Some(sender));
+	let answer: Once<Answer> = std::cell::Cell::new(Some(sender));
 	let done = RcBlock::new(
 		move |data: *mut AnyObject,
 		      response: *mut AnyObject,
@@ -449,6 +650,22 @@ fn fetch(url: &str, cookies: &str, sender: oneshot::Sender<Option<String>>) {
 				forHTTPHeaderField: &*NSString::from_str(name)
 			];
 		}
+		if let Some((method, body)) = change {
+			let _: () = msg_send![
+				&*request,
+				setHTTPMethod: &*NSString::from_str(method)
+			];
+			let _: () = msg_send![
+				&*request,
+				setValue: &*NSString::from_str("application/json"),
+				forHTTPHeaderField: &*NSString::from_str("Content-Type")
+			];
+			let bytes: Option<Retained<AnyObject>> = msg_send![
+				&*NSString::from_str(body),
+				dataUsingEncoding: UTF8
+			];
+			let _: () = msg_send![&*request, setHTTPBody: bytes.as_deref()];
+		}
 		let settings: Retained<AnyObject> =
 			msg_send![settings, ephemeralSessionConfiguration];
 		let session: Retained<AnyObject> =
@@ -463,22 +680,21 @@ fn fetch(url: &str, cookies: &str, sender: oneshot::Sender<Option<String>>) {
 	}
 }
 
-unsafe fn body(
-	data: *mut AnyObject,
-	response: *mut AnyObject,
-) -> Option<String> {
+unsafe fn body(data: *mut AnyObject, response: *mut AnyObject) -> Answer {
 	unsafe {
-		let data = data.as_ref()?;
-		let response = response.as_ref()?;
+		let response = response.as_ref().ok_or(0isize)?;
 		let status: isize = msg_send![response, statusCode];
-		if status != 200 {
+		if !(200..300).contains(&status) {
 			tracing::warn!("[{TAG}] Sniffies answered {status}");
-			return None;
+			return Err(status);
 		}
-		let strings = class(c"NSString")?;
+		let (Some(data), Some(strings)) = (data.as_ref(), class(c"NSString"))
+		else {
+			return Ok(String::new());
+		};
 		let string: Allocated<NSString> = msg_send![strings, alloc];
 		let string: Option<Retained<NSString>> =
 			msg_send![string, initWithData: data, encoding: UTF8];
-		string.map(|string| string.to_string())
+		Ok(string.map(|string| string.to_string()).unwrap_or_default())
 	}
 }
