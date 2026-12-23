@@ -5,6 +5,7 @@ import { toast } from "svelte-sonner";
 import { goto } from "$app/navigation";
 import { getConversationMessages } from "#lib/api/messaging/messages.ts";
 import { loadPeachSettings } from "#lib/peach-settings.ts";
+import { evaluateQueue, loadQueueOptions, normalizeQueueOptions, saveQueueOptions, type QueueOptions } from "#lib/peach-queue-options.ts";
 import type { ConversationsState } from "#lib/chat/conversations-state.svelte.ts";
 import type { ConversationState } from "../routes/(protected)/chat/[conversationId]/conversation-state.svelte";
 import { requestReply } from "../routes/(protected)/chat/[conversationId]/message-composer/peach-reply";
@@ -18,17 +19,24 @@ const REPLY_TIMEOUT_MS = 30_000;
 class PeachPlay {
 	mode = $state<Mode>("stopped");
 	current = $state<string | null>(null);
+	queueOptions = $state<QueueOptions>(loadQueueOptions());
 	#ready = new Map<string, Ready>();
 	/** Chats already opened this run, with how new they were: not offered again until he writes. */
 	#seen = new Map<string, number>();
 	#writing = new Map<string, Promise<Ready | null>>();
 
-	/** Unread, not muted, newest first. Opening a chat reads it, so a skipped guy only returns if he writes again. */
+	/** Queue admission is synchronous: the inbox already includes distance and presence. */
+	queue(conversations: ConversationsState) {
+		return evaluateQueue(conversations.entries.map(({ data }) => data), conversations.ourProfileId, this.queueOptions, this.current, this.#seen, Date.now());
+	}
+
 	waiting(conversations: ConversationsState): string[] {
-		return conversations.entries
-			.filter(({ data }) => data.unreadCount > 0 && !data.muted && data.conversationId !== this.current && data.lastActivityTimestamp > (this.#seen.get(data.conversationId) ?? -1))
-			.sort((a, b) => b.data.lastActivityTimestamp - a.data.lastActivityTimestamp)
-			.map(({ data }) => data.conversationId);
+		return this.queue(conversations).eligible;
+	}
+
+	setQueueOptions(patch: Partial<QueueOptions>): void {
+		this.queueOptions = normalizeQueueOptions({ ...this.queueOptions, ...patch });
+		saveQueueOptions(this.queueOptions);
 	}
 
 	play(conversations: ConversationsState): void {
@@ -47,10 +55,11 @@ class PeachPlay {
 	}
 
 	async next(conversations: ConversationsState): Promise<void> {
-		const id = this.waiting(conversations)[0];
+		const queue = this.queue(conversations);
+		const id = queue.eligible[0];
 		if (id === undefined) {
 			this.stop();
-			toast("All caught up");
+			toast(queue.candidates > 0 ? "No chats match your queue settings." : "All caught up");
 			await goto("/chat", { replace: true });
 			return;
 		}
