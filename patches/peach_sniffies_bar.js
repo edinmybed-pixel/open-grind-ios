@@ -1,4 +1,4 @@
-// Open Peach's own buttons inside Sniffies' bottom bar. Runs in Peach's script world, after the bridge.
+// Peach's own buttons inside Sniffies' bottom bar. Runs in Peach's script world, after the bridge.
 (function () {
   if (!globalThis.__openPeach || globalThis.__openPeachBar) return;
   globalThis.__openPeachBar = true;
@@ -120,7 +120,7 @@
     const bar = document.querySelector("#lower-nav-zone .nav.bottom");
     if (!bar) { if (panel) closePanel(); return; }
     style();
-    if (!bar.querySelector(':scope > [data-open-peach="home"]')) bar.append(slot("home", "Back to Open Peach", () => { closePanel(); send("home"); }));
+    if (!bar.querySelector(':scope > [data-open-peach="home"]')) bar.append(slot("home", "Back to Peach", () => { closePanel(); send("home"); }));
     if (!bar.querySelector(':scope > [data-open-peach="zoom"]')) bar.append(slot("zoom", "Zoom and reload", () => { if (panel) closePanel(); else openPanel(); }));
     if (!announced && onScreen(bar.querySelector(':scope > [data-open-peach="home"]'))) { announced = true; send("bar"); }
   }
