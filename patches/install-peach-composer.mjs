@@ -283,6 +283,8 @@ console.log("Peach secure settings installed (native keyring + Settings > Peach)
 // Peach visual overlay: retain all upstream attachment actions and bundle IDs.
 const brand = "Peach";
 const peachSvg = fs.readFileSync(new URL("./peach-icon.svg", import.meta.url), "utf8").trim();
+// The Home Screen icon draws its own background. With a background in the artwork too, iOS showed a box in a box.
+const peachMark = fs.readFileSync(new URL("./peach-mark.svg", import.meta.url), "utf8").trim();
 const attachment = path.join(dir, "attachments/ComposerAttachmentsTrigger.svelte");
 const attachmentSource = fs.readFileSync(attachment, "utf8");
 if (!attachmentSource.includes("PaperclipIcon")) throw new Error("Unexpected upstream attachment icon");
@@ -332,11 +334,16 @@ fs.writeFileSync(conf, JSON.stringify(brandConfig, null, "\t") + "\n");
 const brandDir = path.join(root, "contrib/logo");
 for (const rel of ["open-grind.svg", "app-icon.svg", "AppIcon.icon/Assets/mark.svg"]) {
     if (!fs.existsSync(path.join(brandDir, rel))) throw new Error("Missing brand asset: " + rel);
-    fs.writeFileSync(path.join(brandDir, rel), peachSvg + "\n");
+    fs.writeFileSync(path.join(brandDir, rel), (rel.endsWith("mark.svg") ? peachMark : peachSvg) + "\n");
 }
 const catalogPath = path.join(brandDir, "AppIcon.icon/icon.json");
 const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
-catalog.fill = {"linear-gradient":["srgb:0.06275,0.06667,0.08627,1.00000","srgb:0.06275,0.06667,0.08627,1.00000"]};
+// Same colors and size as the Peach Alerts icon, drawn flat so the glass effect doesn't dull the fruit.
+catalog.fill = {"linear-gradient":["srgb:0.22745,0.06275,0.18824,1.00000","srgb:0.07059,0.02353,0.05882,1.00000"]};
+if (catalog.groups?.length !== 1 || catalog.groups[0].layers?.length !== 1) throw new Error("Unexpected app icon layers");
+catalog.groups[0].layers[0].glass = false;
+catalog.groups[0].layers[0].position.scale = 1;
+catalog.groups[0].translucency = { enabled: false, value: 0 };
 fs.writeFileSync(catalogPath, JSON.stringify(catalog, null, 2) + "\n");
 const appHtml = path.join(root, "src/app.html");
 fs.writeFileSync(appHtml, fs.readFileSync(appHtml, "utf8").replaceAll("Open Grind needs", "Peach needs").replaceAll("Open Grind requires", "Peach requires"));
