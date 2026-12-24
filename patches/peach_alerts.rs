@@ -2,7 +2,7 @@
 //!
 //! A sideloaded copy has no push permission, so nothing can wake it the moment a message lands. Instead the
 //! app asks Sniffies what changed since last time, with the login of the Sniffies screen, and posts a local
-//! notification: every few minutes while the app is open, and whenever iOS grants a background refresh.
+//! notification: every minute while the app is open, and whenever iOS grants a background refresh.
 //!
 //! The Peach Alerts web app covers the rest. It can get real push, so it hands its push address over with a
 //! `peachapp://push` link, this file gives that address to Sniffies, and a tapped alert comes back as
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,7 +40,7 @@ const FILE: &str = "peach-alerts.json";
 const PREFIX: &str = "peach-sniffies-";
 const EVENT: &str = "peach-open-sniffies";
 const DEFAULT_HOST: &str = "uswapi2.sniffies.com";
-const EVERY: Duration = Duration::from_secs(3 * 60);
+const EVERY: Duration = Duration::from_secs(60);
 const BACKGROUND_EVERY_SECONDS: i64 = 15 * 60;
 const TIMEOUT_SECONDS: f64 = 20.0;
 const MOST_ALERTS: usize = 3;
@@ -65,6 +65,8 @@ const PUSH_TRUSTED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static CHECKING: AtomicBool = AtomicBool::new(false);
+/// When the one background refresh iOS holds for us is due, in seconds. Zero when none is waiting.
+static DUE: AtomicI64 = AtomicI64::new(0);
 /// A tapped alert waiting for the app to open the Sniffies screen: the profile to show, or empty.
 static WANTED: Mutex<Option<String>> = Mutex::new(None);
 /// A push address waiting for his yes. Any app can open a link, so it is never used without asking.
@@ -192,12 +194,24 @@ pub fn install(app: &AppHandle) {
 	});
 }
 
-/// Upstream asks for one background refresh at a time, so an earlier one of ours has to share its request.
+/// iOS keeps one background refresh, and a new request replaces the last. Keep the soonest one, or our 15
+/// minutes would push back the minute Open Grind asks for to sign up for Grindr's alerts again.
 pub fn earliest(due_seconds: i64) -> i64 {
-	if read().host.is_empty() {
-		return due_seconds;
+	let mut due = due_seconds;
+	let waiting = DUE.load(Ordering::SeqCst);
+	if waiting > 0 {
+		due = due.min(waiting);
 	}
-	due_seconds.min(now_ms() / 1000 + BACKGROUND_EVERY_SECONDS)
+	if !read().host.is_empty() {
+		due = due.min(now_ms() / 1000 + BACKGROUND_EVERY_SECONDS);
+	}
+	DUE.store(due, Ordering::SeqCst);
+	due
+}
+
+/// iOS just used up the refresh it was holding.
+pub fn refresh_began() {
+	DUE.store(0, Ordering::SeqCst);
 }
 
 pub async fn refreshed() {
