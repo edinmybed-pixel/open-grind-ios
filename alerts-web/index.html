@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Peach Alerts">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#12060f">
+<title>Peach Alerts</title>
+<link rel="icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <img src="/icon-180.png" width="88" height="88" alt="">
+  <h1>Peach Alerts</h1>
+  <section id="install" hidden>
+    <p>Add this to your Home Screen first. iPhone only allows alerts from there.</p>
+    <ol><li>Tap Share in Safari</li><li>Tap Add to Home Screen</li><li>Open Peach Alerts from its new icon</li></ol>
+  </section>
+  <section id="start" hidden>
+    <p>Get your Sniffies messages as real notifications, even with Peach closed.</p>
+    <button id="turn-on" class="main">Turn on alerts</button>
+  </section>
+  <section id="connect" hidden>
+    <p>This phone is ready. Connect it to your Sniffies login in Peach.</p>
+    <a id="to-peach" class="main" href="#">Connect to Peach</a>
+    <button id="test">Send a test alert</button>
+    <button id="off">Turn off alerts</button>
+    <p id="last" class="small"></p>
+  </section>
+  <section id="going" hidden>
+    <a id="go" class="main" href="#">Open Sniffies in Peach</a>
+    <button id="back">Peach Alerts settings</button>
+  </section>
+  <p id="problem" role="alert" hidden></p>
+</main>
+<script src="/app.js" type="module"></script>
+</body>
+</html>
