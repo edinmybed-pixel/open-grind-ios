@@ -1305,3 +1305,64 @@ console.log("Peach Play installed for the Grindr inbox.");
 
 installNeedsReply(root);
 console.log("Peach Needs Reply inbox filter installed.");
+
+// Photos in a chat: one viewer for the whole chat, so he can swipe between them like an album. Upstream gives
+// every photo its own one-photo viewer. Expiring photos stay out: opening one spends a view.
+{
+  peachPatch("src/lib/util/photoswipe/gallery-lightbox.ts", 'function scaleThumbSize({', `/** Like applyThumbnailHandoff, but for one photo among many: only the one on screen hides. */
+function applyChatPhotoHandoff({
+	lightbox,
+	gallery,
+}: {
+	lightbox: PhotoSwipeLightbox;
+	gallery: HTMLElement;
+}): void {
+	let opened: HTMLElement | undefined;
+	let hidden: HTMLElement | undefined;
+	const current = () => {
+		const pswp = lightbox.pswp;
+		return pswp?.getItemData(pswp.currIndex).element;
+	};
+	const show = () => {
+		if (hidden) hidden.style.visibility = "";
+		hidden = undefined;
+	};
+	const hide = () => {
+		show();
+		hidden = current();
+		if (hidden) hidden.style.visibility = "hidden";
+	};
+	lightbox.on("openingAnimationStart", () => {
+		opened = current();
+		hide();
+	});
+	lightbox.on("openingAnimationEnd", show);
+	// Close onto the photo he swiped to, not the one he tapped.
+	lightbox.on("close", () => {
+		const photo = current();
+		if (photo?.isConnected && photo !== opened)
+			photo.scrollIntoView({ block: "center", behavior: "instant" });
+	});
+	lightbox.on("closingAnimationStart", hide);
+	lightbox.on("closingAnimationEnd", show);
+	lightbox.on("destroy", () => {
+		show();
+		if (gallery.contains(document.activeElement))
+			current()?.focus({ preventScroll: true });
+	});
+}
+
+function scaleThumbSize({`);
+  const g = "src/lib/util/photoswipe/gallery-lightbox.ts";
+  peachPatch(g, '\tcroppedThumbs,\n}: {\n\tlightbox: PhotoSwipeLightbox;\n\tgallery: HTMLElement;\n\tthumbScale: number;\n\tcroppedThumbs: boolean;\n}) {', '\tcroppedThumbs,\n\twholeChat,\n}: {\n\tlightbox: PhotoSwipeLightbox;\n\tgallery: HTMLElement;\n\tthumbScale: number;\n\tcroppedThumbs: boolean;\n\twholeChat: boolean;\n}) {');
+  peachPatch(g, '\tapplyThumbnailHandoff({ lightbox, gallery });\n', '\tif (wholeChat) applyChatPhotoHandoff({ lightbox, gallery });\n\telse applyThumbnailHandoff({ lightbox, gallery });\n');
+  peachPatch(g, '\tcroppedThumbs = false,\n}: {\n\tgallery: HTMLElement;\n\tthumbScale?: number;\n\tcroppedThumbs?: boolean;\n}', '\tcroppedThumbs = false,\n\twholeChat = false,\n}: {\n\tgallery: HTMLElement;\n\tthumbScale?: number;\n\tcroppedThumbs?: boolean;\n\twholeChat?: boolean;\n}');
+  peachPatch(g, '\t\t\t\tchildren: "a[href]",', '\t\t\t\tchildren: wholeChat ? "a[href][data-chat-photo]" : "a[href]",');
+  peachPatch(g, 'configure({ lightbox, gallery, thumbScale, croppedThumbs });', 'configure({\n\t\t\t\tlightbox,\n\t\t\t\tgallery,\n\t\t\t\tthumbScale,\n\t\t\t\tcroppedThumbs,\n\t\t\t\twholeChat,\n\t\t\t});');
+  const messages = "src/routes/(protected)/chat/[conversationId]/messages/";
+  peachPatch(messages + "message/ImageMessage.svelte", '\t\tif (!gallery) return;\n', '\t\tif (!gallery) return;\n\t\t// The chat\'s own viewer opens this one. Only the copy in the long-press menu needs its own.\n\t\tif (!media.clone && gallery.closest("[data-chat-gallery]")) return;\n');
+  peachPatch(messages + "message/ImageMessage.svelte", '\t\tclass="item relative block"\n', '\t\tdata-chat-photo={media.clone ? undefined : ""}\n\t\tclass="item relative block"\n');
+  peachPatch(messages + "MessagesList.svelte", '<div class="flex flex-col gap-1 empty:hidden" {@attach roving.container}>', '<div\n\tclass="flex flex-col gap-1 empty:hidden"\n\tdata-chat-gallery\n\t{@attach roving.container}\n\t{@attach (gallery: HTMLElement) =>\n\t\tattachGalleryLightbox({ gallery, wholeChat: true })}\n>');
+  peachPatch(messages + "MessagesList.svelte", '\timport { focusIsLost }', '\timport { attachGalleryLightbox } from "#lib/util/photoswipe/gallery-lightbox.ts";\n\timport { focusIsLost }');
+  console.log("Chat photos swipe like an album.");
+}
