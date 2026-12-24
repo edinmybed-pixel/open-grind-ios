@@ -169,15 +169,14 @@ fs.writeFileSync(clientPath, client);
 fs.writeFileSync(composer, modified);
 fs.writeFileSync(conf, JSON.stringify(config,null,"\t")+"\n");
 
-// Bulk album share is explicitly initiated and confirmed by the user.
+// Bulk album share: one explicit tap from the user sends them.
 const albumsTab = path.join(dir, "attachments/albums/ComposerAlbumsTab.svelte");
 let albumSource = fs.readFileSync(albumsTab, "utf8");
 const bulkLogic = `
 	let bulkBusy = $state(false);
 	let bulkMessage = $state("");
 	let bulkCancelled = false;
-	// First tap checks and lists; second tap shares. window.confirm() always answers "no" in the iOS web view.
-	let bulkReview = $state<{ target: number; albums: MyAlbum[] } | null>(null);
+	let bulkStopped = $state(false);
 	onDestroy(() => { bulkCancelled = true; });
 	const remainingCandidates = $derived((albums ?? []).filter(album =>
 		album.isShareable && profileId !== null &&
@@ -187,12 +186,14 @@ const bulkLogic = `
 			(message.type === "Album" || message.type === "ExpiringAlbum" || message.type === "ExpiringAlbumV2") &&
 			message.body?.albumId === album.albumId)
 	));
+	// One tap checks each album and sends it. A second "are you sure" tap read as a send that didn't work.
 	async function shareRemaining() {
 		const state = conversationState;
 		const target = profileId;
 		if (bulkBusy || locked || selected.size || target === null || !remainingCandidates.length) return;
 		bulkBusy = true;
-		bulkMessage = "Checking album shares and chat history...";
+		bulkStopped = false;
+		bulkMessage = "Checking what he already has...";
 		const stillHere = () => !bulkCancelled && !state.destroyed && conversationState === state && profileId === target;
 		const history = new Set<number>();
 		const collect = (messages: typeof state.messages | Awaited<ReturnType<typeof getConversation>>["messages"]) => {
@@ -205,62 +206,33 @@ const bulkLogic = `
 		};
 		let sent = 0;
 		let skipped = 0;
+		let failed = 0;
+		let failedInARow = 0;
 		try {
 			const candidates = [...remainingCandidates];
 			collect(state.messages);
 			// Older history is a bonus check. getAlbumShares() below is what decides if an album is already
-			// shared, so a failed or very long history no longer blocks the whole send.
+			// shared, so a failed or very long history doesn't block the send.
 			let cursor = state.pageKey;
 			const cursors = new Set<string>();
 			try {
 				while (cursor !== null && !cursors.has(cursor) && cursors.size < 10) {
-					if (!stillHere()) return;
+					if (!stillHere() || bulkStopped) break;
 					cursors.add(cursor);
 					const page = await getConversation({ conversationId: state.conversationId, pageKey: cursor });
 					collect(page.messages);
 					cursor = page.pageKey;
 				}
 			} catch (err) { console.error(err); }
-			const review: MyAlbum[] = [];
 			for (const album of candidates) {
 				if (!stillHere()) return;
-				if (history.has(album.albumId)) continue;
+				if (bulkStopped) break;
+				if (history.has(album.albumId)) { skipped++; continue; }
 				try {
-					const { profileIds } = await getAlbumShares(album.albumId);
-					if (stillHere() && !profileIds.includes(target)) review.push(album);
-				} catch { skipped++; }
-			}
-			if (!stillHere()) return;
-			if (!review.length) { bulkMessage = "No verified remaining albums." + (skipped ? " Some lookups failed." : ""); return; }
-			bulkReview = { target, albums: review };
-			bulkMessage = review.map(album => album.albumName || "Unnamed album").join(", ") + (skipped ? " (" + skipped + " could not be checked)" : "");
-		} catch (err) {
-			console.error(err);
-			if (stillHere()) bulkMessage = "Could not check your albums. Nothing was shared.";
-		} finally {
-			bulkBusy = false;
-		}
-	}
-	async function confirmShareRemaining() {
-		const pending = bulkReview;
-		const state = conversationState;
-		if (!pending || bulkBusy || selected.size) return;
-		const { target, albums: review } = pending;
-		bulkReview = null;
-		if (profileId !== target) { bulkMessage = ""; return; }
-		bulkBusy = true;
-		const stillHere = () => !bulkCancelled && !state.destroyed && conversationState === state && profileId === target;
-		let sent = 0;
-		let skipped = 0;
-		let failed = 0;
-		let failedInARow = 0;
-		try {
-			for (const album of review) {
-				if (!stillHere()) return;
-				try {
-					bulkMessage = "Sharing " + (sent + skipped + failed + 1) + " of " + review.length + "...";
+					bulkMessage = "Sending " + (sent + skipped + failed + 1) + " of " + candidates.length + "...";
 					const { profileIds } = await getAlbumShares(album.albumId);
 					if (!stillHere()) return;
+					if (bulkStopped) break;
 					if (profileIds.includes(target)) { skipped++; continue; }
 					await shareActions.update({ albumId: album.albumId, profileId: target, shared: true });
 					sent++;
@@ -273,7 +245,7 @@ const bulkLogic = `
 					if (failedInARow === 2) break;
 				}
 			}
-			if (stillHere()) bulkMessage = "Shared " + sent + " of " + review.length + "." + (skipped ? " " + skipped + " already shared." : "") + (failed ? " " + failed + " failed." : "");
+			if (stillHere()) bulkMessage = (bulkStopped ? "Stopped. " : "") + "Sent " + sent + " of " + candidates.length + "." + (skipped ? " He already had " + skipped + "." : "") + (failed ? " " + failed + " failed." : "");
 		} finally {
 			bulkBusy = false;
 		}
@@ -281,7 +253,7 @@ const bulkLogic = `
 `;
 albumSource = replaceOnce(albumSource, 'import { getMyAlbums } from "#lib/api/messaging/albums.ts";', 'import { onDestroy } from "svelte";\n\timport { getMyAlbums, getAlbumShares } from "#lib/api/messaging/albums.ts";\n\timport { getConversation } from "../../../messages";');
 albumSource = replaceOnce(albumSource, 'const locked = $derived(pendingUnshares > 0);', 'const locked = $derived(pendingUnshares > 0 || bulkBusy);');
-albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void (bulkReview ? confirmShareRemaining() : shareRemaining())}>{bulkBusy ? "Working..." : bulkReview ? "Send " + bulkReview.albums.length + " now" : "Send all albums (" + remainingCandidates.length + ")"}</button>\n\t{#if bulkReview && !bulkBusy}<button type="button" class="mt-1 min-h-11 w-full text-sm text-muted-foreground" onclick={() => { bulkReview = null; bulkMessage = ""; }}>Cancel</button>{/if}\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
+albumSource = replaceOnce(albumSource, '\n</script>\n\n<MediaGrid', bulkLogic + '\n</script>\n\n<div class="px-3 py-2">\n\t<button type="button" data-slot="peach-share-remaining" class="w-full rounded-full bg-[#FFA38E] px-4 py-3 font-semibold text-black disabled:opacity-40" disabled={locked || selected.size > 0 || profileId === null || remainingCandidates.length === 0} onclick={() => void shareRemaining()}>{bulkBusy ? "Sending..." : "Send all albums (" + remainingCandidates.length + ")"}</button>\n\t{#if bulkBusy}<button type="button" class="mt-1 min-h-11 w-full text-sm text-muted-foreground" disabled={bulkStopped} onclick={() => { bulkStopped = true; }}>{bulkStopped ? "Stopping..." : "Stop"}</button>{/if}\n\t{#if bulkMessage}<p role="status" class="mt-2 text-center text-sm">{bulkMessage}</p>{/if}\n</div>\n\n<MediaGrid');
 fs.writeFileSync(albumsTab, albumSource);
 console.log("Peach bulk album review installed.");
 
@@ -311,6 +283,8 @@ console.log("Peach secure settings installed (native keyring + Settings > Peach)
 // Peach visual overlay: retain all upstream attachment actions and bundle IDs.
 const brand = "Peach";
 const peachSvg = fs.readFileSync(new URL("./peach-icon.svg", import.meta.url), "utf8").trim();
+// The Home Screen icon draws its own background. With a background in the artwork too, iOS showed a box in a box.
+const peachMark = fs.readFileSync(new URL("./peach-mark.svg", import.meta.url), "utf8").trim();
 const attachment = path.join(dir, "attachments/ComposerAttachmentsTrigger.svelte");
 const attachmentSource = fs.readFileSync(attachment, "utf8");
 if (!attachmentSource.includes("PaperclipIcon")) throw new Error("Unexpected upstream attachment icon");
@@ -360,11 +334,16 @@ fs.writeFileSync(conf, JSON.stringify(brandConfig, null, "\t") + "\n");
 const brandDir = path.join(root, "contrib/logo");
 for (const rel of ["open-grind.svg", "app-icon.svg", "AppIcon.icon/Assets/mark.svg"]) {
     if (!fs.existsSync(path.join(brandDir, rel))) throw new Error("Missing brand asset: " + rel);
-    fs.writeFileSync(path.join(brandDir, rel), peachSvg + "\n");
+    fs.writeFileSync(path.join(brandDir, rel), (rel.endsWith("mark.svg") ? peachMark : peachSvg) + "\n");
 }
 const catalogPath = path.join(brandDir, "AppIcon.icon/icon.json");
 const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
-catalog.fill = {"linear-gradient":["srgb:0.06275,0.06667,0.08627,1.00000","srgb:0.06275,0.06667,0.08627,1.00000"]};
+// Same colors and size as the Peach Alerts icon, drawn flat so the glass effect doesn't dull the fruit.
+catalog.fill = {"linear-gradient":["srgb:0.22745,0.06275,0.18824,1.00000","srgb:0.07059,0.02353,0.05882,1.00000"]};
+if (catalog.groups?.length !== 1 || catalog.groups[0].layers?.length !== 1) throw new Error("Unexpected app icon layers");
+catalog.groups[0].layers[0].glass = false;
+catalog.groups[0].layers[0].position.scale = 1;
+catalog.groups[0].translucency = { enabled: false, value: 0 };
 fs.writeFileSync(catalogPath, JSON.stringify(catalog, null, 2) + "\n");
 const appHtml = path.join(root, "src/app.html");
 fs.writeFileSync(appHtml, fs.readFileSync(appHtml, "utf8").replaceAll("Open Grind needs", "Peach needs").replaceAll("Open Grind requires", "Peach requires"));
@@ -1119,11 +1098,19 @@ console.log("Instant send button installed.");
             peach_native::peach_sniffies_chat,
             #[cfg(target_os = "ios")]
             peach_alerts::peach_sniffies_wanted,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_offered,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_accept,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_push_declined,
 `);
   // Sniffies alerts: start with the app, share its one background refresh, show while open, and open on tap.
   peachPatch("src-tauri/src/lib.rs", '            api::push::ios::install();\n', '            api::push::ios::install();\n            #[cfg(target_os = "ios")]\n            peach_alerts::install(app.handle());\n');
   peachPatch("src-tauri/src/api/push/helper/ios/refresh.rs", 'pub(in crate::api::push) fn submit(due_seconds: i64) {\n', 'pub(in crate::api::push) fn submit(due_seconds: i64) {\n\tlet due_seconds = crate::peach_alerts::earliest(due_seconds);\n');
-  peachPatch("src-tauri/src/api/push/ios.rs", 'pub async fn refreshed() -> bool {\n', 'pub fn ask_for_refresh(due_seconds: i64) {\n\thelper::ios::refresh::submit(due_seconds);\n}\n\npub async fn refreshed() -> bool {\n\tcrate::peach_alerts::refreshed().await;\n');
+  peachPatch("src-tauri/src/api/push/ios.rs", 'pub async fn refreshed() -> bool {\n', 'pub fn ask_for_refresh(due_seconds: i64) {\n\thelper::ios::refresh::submit(due_seconds);\n}\n\npub async fn refreshed() -> bool {\n\tcrate::peach_alerts::refresh_began();\n');
+  // Grindr's signup first: iOS gives about 30 seconds, and a slow Sniffies check used to eat them.
+  peachPatch("src-tauri/src/api/push/ios.rs", '\trefreshed.unwrap_or(false)\n', '\tcrate::peach_alerts::refreshed().await;\n\trefreshed.unwrap_or(false)\n');
   peachPatch("src-tauri/src/api/push/ios.rs", '\t\t\tlet presented = match delivery::this_build() {\n', `\t\t\tif crate::peach_alerts::is_ours(
 				&notification.request().identifier().to_string(),
 			) {
@@ -1144,6 +1131,11 @@ console.log("Instant send button installed.");
 				Some(IosDelivery::Direct) => direct::tapped(response),
 `);
   peachPatch("src-tauri/src/background_task/ios.rs", '\t\t\t\t\t\t|mtm, _| backgrounded(mtm),\n', '\t\t\t\t\t\t|mtm, _| {\n\t\t\t\t\t\t\tcrate::peach_alerts::left(mtm);\n\t\t\t\t\t\t\tbackgrounded(mtm);\n\t\t\t\t\t\t},\n');
+  // Links from the Peach Alerts web app: its own scheme, so a stock Open Grind on the same phone can't catch them.
+  for (const plist of ["src-tauri/Info.ios.plist", "src-tauri/gen/apple/open-grind_iOS/Info.plist"]) {
+    peachPatch(plist, '\t\t\t\t<string>opengrind</string>\n', '\t\t\t\t<string>opengrind</string>\n\t\t\t\t<string>peachapp</string>\n');
+  }
+  peachPatch("src-tauri/src/api/push/helper/ios.rs", '\ttao::platform::ios::set_open_url_handler(move |url| {\n', '\ttao::platform::ios::set_open_url_handler(move |url| {\n\t\tif crate::peach_alerts::opened(url) {\n\t\t\treturn;\n\t\t}\n');
   // Without this key iOS kills the app when a page offers "Take Photo".
   peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
   fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
@@ -1181,7 +1173,26 @@ async function peachToken(): Promise<string | null> {
 /** A tapped Sniffies alert opens its chat, also when the tap is what started the app. */
 export function followSniffiesAlerts(): () => void {
 	if (currentPlatform() !== "ios") return () => {};
+	const connect = async () => {
+		const waiting = "peach-push";
+		toast.loading("Signing up for Sniffies alerts", { id: waiting, duration: Infinity });
+		try {
+			await invoke("peach_push_accept");
+			toast.success("Sniffies alerts are on. Peach Alerts will show them.", { id: waiting, duration: 6000 });
+		} catch (error) {
+			toast.error(String(error), { id: waiting, duration: 12000, action: { label: "Try again", onClick: () => void connect() } });
+		}
+	};
 	const open = async () => {
+		if (await invoke<boolean>("peach_push_offered")) {
+			toast("Send your Sniffies alerts to Peach Alerts?", {
+				id: "peach-push",
+				description: "Only say yes if you just tapped Connect there.",
+				duration: Infinity,
+				action: { label: "Turn on", onClick: (event: MouseEvent) => { event.preventDefault(); void connect(); } },
+				cancel: { label: "No", onClick: () => void invoke("peach_push_declined").catch(console.error) },
+			});
+		}
 		const profile = await invoke<string | null>("peach_sniffies_wanted");
 		if (profile === null) return;
 		await openSniffies();
