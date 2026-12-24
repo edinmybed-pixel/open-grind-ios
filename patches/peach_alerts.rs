@@ -22,7 +22,7 @@ use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::MainThreadMarker;
+use objc2::{Encode, Encoding, MainThreadMarker};
 use objc2_foundation::{NSString, NSURL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,6 +49,8 @@ const PREVIEW_LENGTH: usize = 140;
 const WORDS_LENGTH: usize = 500;
 const PHOTOS: &str = "https://profile.sniffiesassets.com";
 const PHOTO_TIMEOUT_SECONDS: f64 = 8.0;
+/// Past this, his distance would be a guess.
+const PLACE_TOO_OLD_SECONDS: f64 = 60.0 * 60.0;
 const PHOTO_MOST_BYTES: usize = 8 * 1024 * 1024;
 const PHOTO_QUALITY: f64 = 0.8;
 const UTF8: usize = 4;
@@ -286,12 +288,20 @@ async fn look(state: State) {
 		return;
 	}
 	if alerts.len() <= MOST_ALERTS {
+		let me = own_point(app).await;
 		for alert in &mut alerts {
-			let (Some(profile), Some(photo)) = (&alert.profile, &alert.photo)
-			else {
+			let Some(profile) = alert.profile.clone() else {
 				continue;
 			};
-			alert.picture = picture(app, profile, photo).await;
+			if let Some(photo) = &alert.photo {
+				alert.picture = picture(app, &profile, photo).await;
+			}
+			if let Some(me) = me {
+				if let Some(him) = his_point(app, &state.host, &profile).await {
+					alert.title =
+						format!("{} \u{b7} {}", alert.title, distance(me, him));
+				}
+			}
 		}
 	}
 	on_main_thread(app, TAG, move |_| announce(&alerts));
@@ -778,6 +788,101 @@ fn read_cookies(host: &str, sender: oneshot::Sender<String>) {
 	unsafe {
 		let jar: Retained<AnyObject> = msg_send![&*data, httpCookieStore];
 		let _: () = msg_send![&*jar, getAllCookies: &*read];
+	}
+}
+
+/// Latitude and longitude, laid out like Core Location's own.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Point {
+	lat: f64,
+	lng: f64,
+}
+
+unsafe impl Encode for Point {
+	const ENCODING: Encoding = Encoding::Struct(
+		"CLLocationCoordinate2D",
+		&[f64::ENCODING, f64::ENCODING],
+	);
+}
+
+impl Point {
+	fn new(lat: f64, lng: f64) -> Option<Self> {
+		(lat.abs() <= 90.0
+			&& lng.abs() <= 180.0
+			&& (lat != 0.0 || lng != 0.0))
+			.then_some(Self { lat, lng })
+	}
+}
+
+/// Where this phone last was, from the location permission the app already has. Never asks, never sent anywhere.
+async fn own_point(app: &AppHandle) -> Option<Point> {
+	let (sender, receiver) = oneshot::channel();
+	on_main_thread(app, TAG, move |_| {
+		let _ = sender.send(last_place());
+	});
+	receiver.await.ok().flatten()
+}
+
+fn last_place() -> Option<Point> {
+	let manager = make(c"CLLocationManager")?;
+	unsafe {
+		let place: Option<Retained<AnyObject>> = msg_send![&*manager, location];
+		let place = place?;
+		let accuracy: f64 = msg_send![&*place, horizontalAccuracy];
+		let when: Option<Retained<AnyObject>> = msg_send![&*place, timestamp];
+		let age: f64 = msg_send![&*when?, timeIntervalSinceNow];
+		if accuracy < 0.0 || -age > PLACE_TOO_OLD_SECONDS {
+			return None;
+		}
+		let point: Point = msg_send![&*place, coordinate];
+		Point::new(point.lat, point.lng)
+	}
+}
+
+/// The point behind the distance on his Sniffies profile.
+async fn his_point(
+	app: &AppHandle,
+	host: &str,
+	profile: &str,
+) -> Option<Point> {
+	let cookies = cookies_for(app, host).await?;
+	let (sender, receiver) = oneshot::channel();
+	let url = format!("https://{host}/api/user/full");
+	let body = json!({ "userId": profile }).to_string();
+	on_main_thread(app, TAG, move |_| {
+		fetch(&url, &cookies, Some(("POST", &body)), sender);
+	});
+	let answer = receiver.await.ok()?.ok()?;
+	point_in(&serde_json::from_str(&answer).ok()?)
+}
+
+/// Sniffies writes longitude first.
+fn point_in(answer: &Value) -> Option<Point> {
+	let at = answer
+		.pointer("/data/location/coordinates")
+		.or_else(|| answer.pointer("/location/coordinates"))?
+		.as_array()?;
+	let [lng, lat] = at.as_slice() else {
+		return None;
+	};
+	Point::new(lat.as_f64()?, lng.as_f64()?)
+}
+
+/// Written the way Sniffies writes it: "350 ft", "1.4 mi", "12 mi".
+fn distance(a: Point, b: Point) -> String {
+	let (from, to) = (a.lat.to_radians(), b.lat.to_radians());
+	let across = (b.lng - a.lng).to_radians() / 2.0;
+	let up = (to - from) / 2.0;
+	let part =
+		up.sin().powi(2) + from.cos() * to.cos() * across.sin().powi(2);
+	let miles = 2.0 * 3958.8 * part.sqrt().min(1.0).asin();
+	if miles < 0.1 {
+		format!("{:.0} ft", (miles * 5280.0).max(1.0))
+	} else if miles < 9.95 {
+		format!("{miles:.1} mi")
+	} else {
+		format!("{miles:.0} mi")
 	}
 }
 
