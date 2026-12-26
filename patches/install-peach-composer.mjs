@@ -55,7 +55,7 @@ export async function requestReply(state: ConversationState, mode: Mode, signal:
     headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json", "X-Peach-Client": "open-grind" },
     body: JSON.stringify({ source: "manual", reason: "menu_regen",
       profile_id: "grindr:" + String(state.profile.profileId), profile_context_fresh: false,
-      messages, whore_mode: mode === "whore", instruction: latest?.media_present && !latest.text ? [instruction, "The latest turn contains media only. You cannot see the media. If the sender is incoming, acknowledge receipt naturally using the conversation context; do not describe or claim to have seen its contents. If outgoing, suggest a follow-up only when appropriate. Never invent visual details."].filter(Boolean).join(" ").slice(0, 1200) : instruction, telemetry: { reason: "menu_regen", flow: "open-grind", mode }, can_ask_ed: false })
+      messages, whore_mode: mode === "whore", instruction: latest?.media_present && !latest.text ? [instruction, "The newest message is media you cannot see. If he sent it, reply to what he said or asked in the messages right before it, or move the chat forward; never just confirm receipt (no got it). If Ed sent it, suggest a follow-up only when appropriate. Never describe or claim to have seen it."].filter(Boolean).join(" ").slice(0, 1200) : instruction, telemetry: { reason: "menu_regen", flow: "open-grind", mode }, can_ask_ed: false })
   });
   if (!response.ok) throw new Error("Peach request failed (" + response.status + ").");
   const data = await response.json();
@@ -1302,6 +1302,20 @@ function wordsUnderMedia(body: unknown): string {
   fs.writeFileSync(inboxPath, inbox);
 }
 console.log("Peach Play installed for the Grindr inbox.");
+
+// He asks for nudes: every album goes (patches/auto-nudes).
+{
+  const from = (name) => fs.readFileSync(new URL("./auto-nudes/" + name, import.meta.url), "utf8");
+  fs.writeFileSync(path.join(root, "src/lib/peach-nude-ask.ts"), from("peach-nude-ask.ts"));
+  fs.writeFileSync(path.join(root, "src/lib/peach-auto-nudes.svelte.ts"), from("peach-auto-nudes.svelte.ts"));
+  fs.writeFileSync(path.join(peachSettingsDir, "PeachAutoNudesSetting.svelte"), from("PeachAutoNudesSetting.svelte"));
+  const settings = path.join(peachSettingsDir, "+page.svelte");
+  const page = fs.readFileSync(settings, "utf8").replace('<script lang="ts">\n', '<script lang="ts">\n    import PeachAutoNudesSetting from "./PeachAutoNudesSetting.svelte";\n');
+  fs.writeFileSync(settings, page.trimEnd() + "\n\n<PeachAutoNudesSetting />\n");
+  peachPatch("src/lib/chat/conversations-context.svelte.ts", 'import { announceMessage } from "#lib/push/announce.ts";', 'import { peachAutoNudes } from "#lib/peach-auto-nudes.svelte.ts";\nimport { announceMessage } from "#lib/push/announce.ts";');
+  peachPatch("src/lib/chat/conversations-context.svelte.ts", '\t\t\t\tif (inView) return;\n', '\t\t\t\tpeachAutoNudes.arrived(message, profileId);\n\t\t\t\tif (inView) return;\n');
+}
+console.log("Peach sends albums when he asks for nudes.");
 
 installNeedsReply(root);
 console.log("Peach Needs Reply inbox filter installed.");
