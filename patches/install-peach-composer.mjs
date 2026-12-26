@@ -55,7 +55,7 @@ export async function requestReply(state: ConversationState, mode: Mode, signal:
     headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json", "X-Peach-Client": "open-grind" },
     body: JSON.stringify({ source: "manual", reason: "menu_regen",
       profile_id: "grindr:" + String(state.profile.profileId), profile_context_fresh: false,
-      messages, whore_mode: mode === "whore", instruction: latest?.media_present && !latest.text ? [instruction, "The latest turn contains media only. You cannot see the media. If the sender is incoming, acknowledge receipt naturally using the conversation context; do not describe or claim to have seen its contents. If outgoing, suggest a follow-up only when appropriate. Never invent visual details."].filter(Boolean).join(" ").slice(0, 1200) : instruction, telemetry: { reason: "menu_regen", flow: "open-grind", mode }, can_ask_ed: false })
+      messages, whore_mode: mode === "whore", instruction: latest?.media_present && !latest.text ? [instruction, "The newest message is media you cannot see. If he sent it, reply to what he said or asked in the messages right before it, or move the chat forward; never just confirm receipt (no got it). If Ed sent it, suggest a follow-up only when appropriate. Never describe or claim to have seen it."].filter(Boolean).join(" ").slice(0, 1200) : instruction, telemetry: { reason: "menu_regen", flow: "open-grind", mode }, can_ask_ed: false })
   });
   if (!response.ok) throw new Error("Peach request failed (" + response.status + ").");
   const data = await response.json();
