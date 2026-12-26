@@ -7,7 +7,8 @@
 	import { toast } from "svelte-sonner";
 
 	import { getConversations } from "#lib/chat/conversations-context.svelte.ts";
-	import { peachPlay } from "#lib/peach-play.svelte.ts";
+	import { peachAutoNudes } from "#lib/peach-auto-nudes.svelte.ts";
+	import { newestTurn, peachPlay } from "#lib/peach-play.svelte.ts";
 	import { DISTANCE_STOPS, OFFLINE_STOPS, OFFLINE_LABELS, type QueueOptions } from "#lib/peach-queue-options.ts";
 	import type { ConversationState } from "./[conversationId]/conversation-state.svelte";
 
@@ -20,7 +21,7 @@
 	const waiting = $derived(queue.eligible.length);
 	const held = $derived(queue.held.tooFar + queue.held.unknownDistance + queue.held.offline);
 	const skipped = $derived(peachPlay.skipped(conversations).length);
-	const answered = $derived(chat !== undefined && chat.messages[0]?.senderId === chat.ourProfileId);
+	const answered = $derived(chat !== undefined && newestTurn(chat.messages)?.senderId === chat.ourProfileId);
 	let optionsOpen = $state(false);
 	const here = $derived(chat === undefined || peachPlay.current === chat.conversationId);
 	const visible = $derived(chat === undefined ? true : peachPlay.mode !== "stopped" && here);
@@ -34,10 +35,16 @@
 		if (chat === undefined) untrack(() => { peachPlay.pause(); peachPlay.current = null; });
 	});
 
+	// Any chat Ed opens, Play or not: an ask for nudes that's still waiting gets his albums.
+	$effect(() => {
+		if (!chat || chat.loading || !chat.profile || !chat.messages[0]) return;
+		untrack(() => peachAutoNudes.opened(chat.conversationId, chat.ourProfileId, chat.messages.filter((m) => m.status === "sent")));
+	});
+
 	// He opened: put the reply in the box, unless Ed has something there already.
 	$effect(() => {
 		if (!chat || !here || peachPlay.mode !== "playing" || chat.loading || !chat.profile) return;
-		const newest = chat.messages[0];
+		const newest = newestTurn(chat.messages);
 		if (!newest) return;
 		untrack(() => void open(chat, newest.messageId, newest.senderId === chat.ourProfileId));
 	});
@@ -58,7 +65,7 @@
 		writing = true;
 		try {
 			const reply = await peachPlay.reply(state);
-			if (reply && peachPlay.current === state.conversationId && state.messages[0]?.messageId === messageId && !composer?.peachDraft().trim()) {
+			if (reply && peachPlay.current === state.conversationId && newestTurn(state.messages)?.messageId === messageId && !composer?.peachDraft().trim()) {
 				written = reply;
 				composer?.peachSetDraft(reply);
 			}

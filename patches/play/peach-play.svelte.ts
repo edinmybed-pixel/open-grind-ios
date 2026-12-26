@@ -5,6 +5,7 @@ import { toast } from "svelte-sonner";
 import { goto } from "$app/navigation";
 import { getConversationMessages } from "#lib/api/messaging/messages.ts";
 import { loadPeachSettings } from "#lib/peach-settings.ts";
+import { peachAutoNudes } from "#lib/peach-auto-nudes.svelte.ts";
 import { evaluateQueue, loadQueueOptions, normalizeQueueOptions, saveQueueOptions, type QueueOptions } from "#lib/peach-queue-options.ts";
 import type { ConversationsState } from "#lib/chat/conversations-state.svelte.ts";
 import type { ConversationState } from "../routes/(protected)/chat/[conversationId]/conversation-state.svelte";
@@ -16,6 +17,11 @@ type Ready = { messageId: string; reply: string | null };
 
 const REPLY_TIMEOUT_MS = 30_000;
 const NOBODY: ReadonlyMap<string, number> = new Map();
+
+/** Newest message that isn't an album Peach just sent him: his ask still wants words. */
+export function newestTurn(newestFirst: Thread["messages"]): Thread["messages"][number] | undefined {
+	return newestFirst.find((message) => !peachAutoNudes.isOurs(message));
+}
 
 class PeachPlay {
 	mode = $state<Mode>("stopped");
@@ -123,7 +129,7 @@ class PeachPlay {
 	/** The reply for this exact newest message, already written or written now. Null when there is nothing to say. */
 	async reply(thread: Thread): Promise<string | null> {
 		const id = thread.conversationId;
-		const newest = thread.messages[0]?.messageId;
+		const newest = newestTurn(thread.messages)?.messageId;
 		await this.#writing.get(id);
 		const ready = this.#ready.get(id);
 		if (ready && ready.messageId === newest) return ready.reply;
@@ -149,7 +155,7 @@ class PeachPlay {
 
 	#write(thread: Thread): Promise<Ready | null> {
 		const id = thread.conversationId;
-		const messageId = thread.messages[0]?.messageId;
+		const messageId = newestTurn(thread.messages)?.messageId;
 		if (messageId === undefined) return Promise.resolve(null);
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), REPLY_TIMEOUT_MS);

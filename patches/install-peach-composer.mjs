@@ -1303,6 +1303,20 @@ function wordsUnderMedia(body: unknown): string {
 }
 console.log("Peach Play installed for the Grindr inbox.");
 
+// He asks for nudes: every album goes (patches/auto-nudes).
+{
+  const from = (name) => fs.readFileSync(new URL("./auto-nudes/" + name, import.meta.url), "utf8");
+  fs.writeFileSync(path.join(root, "src/lib/peach-nude-ask.ts"), from("peach-nude-ask.ts"));
+  fs.writeFileSync(path.join(root, "src/lib/peach-auto-nudes.svelte.ts"), from("peach-auto-nudes.svelte.ts"));
+  fs.writeFileSync(path.join(peachSettingsDir, "PeachAutoNudesSetting.svelte"), from("PeachAutoNudesSetting.svelte"));
+  const settings = path.join(peachSettingsDir, "+page.svelte");
+  const page = fs.readFileSync(settings, "utf8").replace('<script lang="ts">\n', '<script lang="ts">\n    import PeachAutoNudesSetting from "./PeachAutoNudesSetting.svelte";\n');
+  fs.writeFileSync(settings, page.trimEnd() + "\n\n<PeachAutoNudesSetting />\n");
+  peachPatch("src/lib/chat/conversations-context.svelte.ts", 'import { announceMessage } from "#lib/push/announce.ts";', 'import { peachAutoNudes } from "#lib/peach-auto-nudes.svelte.ts";\nimport { announceMessage } from "#lib/push/announce.ts";');
+  peachPatch("src/lib/chat/conversations-context.svelte.ts", '\t\t\t\tif (inView) return;\n', '\t\t\t\tpeachAutoNudes.arrived(message, profileId);\n\t\t\t\tif (inView) return;\n');
+}
+console.log("Peach sends albums when he asks for nudes.");
+
 installNeedsReply(root);
 console.log("Peach Needs Reply inbox filter installed.");
 
