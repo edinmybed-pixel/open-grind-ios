@@ -55,8 +55,8 @@
 		openedOn = state.conversationId;
 		handledFor = turn;
 		if (mine) {
-			// Ed just sent: on to the next guy.
-			if (!first) setTimeout(() => { if (peachPlay.mode === "playing" && peachPlay.current === state.conversationId) void peachPlay.next(conversations); }, 900);
+			// Ed just sent: on to the next guy, unless this one already wrote back.
+			if (!first) setTimeout(() => { if (peachPlay.mode === "playing" && peachPlay.current === state.conversationId && newestTurn(state.messages)?.senderId === state.ourProfileId) void peachPlay.next(conversations); }, 900);
 			return;
 		}
 		void peachPlay.prepareNext(conversations, state.ourProfileId);
@@ -67,6 +67,11 @@
 		writing = true;
 		try {
 			const reply = await peachPlay.reply(state);
+			// Paused while it was being written: keep it out of the box until Resume.
+			if (peachPlay.mode !== "playing") {
+				if (handledFor === turn) handledFor = "";
+				return;
+			}
 			if (reply && peachPlay.current === state.conversationId && newestTurn(state.messages)?.messageId === messageId && !composer?.peachDraft().trim()) {
 				composer?.peachSetDraft(reply);
 				peachPlay.placed(state.conversationId, composer?.peachDraft() ?? "");

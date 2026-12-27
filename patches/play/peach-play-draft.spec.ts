@@ -5,7 +5,7 @@ import { AVATAR_HOST, CHAT_MEDIA_HOST, serveImages } from "./support/media";
 
 type Asked = { profile_id: string; messages: { direction: string; text: string }[] };
 
-async function playFirstChat(page: Page): Promise<Asked[]> {
+async function playFirstChat(page: Page, hold?: Promise<void>): Promise<Asked[]> {
 	const asked: Asked[] = [];
 	await serveImages(page, CHAT_MEDIA_HOST);
 	await serveImages(page, AVATAR_HOST);
@@ -13,6 +13,7 @@ async function playFirstChat(page: Page): Promise<Asked[]> {
 		if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*" } });
 		const body = route.request().postDataJSON() as Asked;
 		asked.push(body);
+		await hold;
 		await route.fulfill({ json: { ok: true, decision: "reply", reply: `answer to: ${body.messages.at(-1)?.text}` }, headers: { "access-control-allow-origin": "*" } });
 	});
 	await installTauriShim(page, { platform: "ios" });
@@ -25,17 +26,21 @@ async function playFirstChat(page: Page): Promise<Asked[]> {
 	await page.goto("/chat");
 	await page.locator('[data-slot="peach-play"]').getByRole("button", { name: /Play/ }).click();
 	await expect(page).toHaveURL(/\/chat\/.+/);
-	await expect(box(page)).toHaveValue(/^answer to: /);
+	if (!hold) await expect(box(page)).toHaveValue(/^answer to: /);
 	return asked;
 }
 
 const box = (page: Page) => page.getByRole("textbox").last();
 
-async function heWrites(page: Page, asked: Asked[], text: string): Promise<void> {
+const heWrites = (page: Page, asked: Asked[], text: string) => arrives(page, asked, text, true);
+const edSends = (page: Page, asked: Asked[], text: string) => arrives(page, asked, text, false);
+
+async function arrives(page: Page, asked: Asked[], text: string, fromHim: boolean): Promise<void> {
 	const conversationId = decodeURIComponent(page.url().split("/chat/")[1] ?? "");
-	const him = conversationId.split(":").map(Number).find((id) => asked.some((a) => a.profile_id === `grindr:${id}`));
+	const isHim = (id: number) => asked.some((a) => a.profile_id === `grindr:${id}`);
+	const senderId = conversationId.split(":").map(Number).find((id) => isHim(id) === fromHim);
 	await emitMessageSent(page, {
-		type: "Text", messageId: `${Date.now()}:late`, conversationId, senderId: him, timestamp: Date.now(),
+		type: "Text", messageId: `${Date.now()}:${text}`, conversationId, senderId, timestamp: Date.now(),
 		unsent: false, reactions: [], body: { text }, chat1Type: "text", replyToMessage: null, replyPreview: null, dynamic: false,
 	});
 	await expect(page.locator('[data-slot="message-bubble"]').filter({ hasText: text })).toBeVisible();
@@ -64,4 +69,38 @@ test("the player never sits on the last message", async ({ page }) => {
 		expect(bubble && bar && bubble.y + bubble.height).toBeLessThanOrEqual(bar?.y ?? 0);
 	}).toPass({ timeout: 5000 });
 	if (process.env.PEACH_SHOT) await page.screenshot({ path: process.env.PEACH_SHOT });
+});
+
+test("Pause while Peach is writing keeps the reply out until Resume", async ({ page }) => {
+	let release = () => {};
+	const asked = await playFirstChat(page, new Promise<void>((resolve) => { release = resolve; }));
+	const bar = page.locator('[data-slot="peach-play"]').last();
+	await expect(bar).toContainText("Writing");
+	await expect.poll(() => asked.length).toBeGreaterThan(0);
+	await bar.getByRole("button", { name: "Pause" }).click();
+	release();
+	await expect(bar).not.toContainText("Writing");
+	await page.waitForTimeout(500);
+	await expect(box(page)).toHaveValue("");
+	await bar.getByRole("button", { name: "Resume" }).click();
+	await expect(box(page)).toHaveValue(/^answer to: /);
+});
+
+test("he writes back right after Ed sends: Play stays with him", async ({ page }) => {
+	const asked = await playFirstChat(page);
+	const chat = page.url();
+	await box(page).fill("");
+	await edSends(page, asked, "talk later");
+	await heWrites(page, asked, "wait, one thing");
+	await page.waitForTimeout(1500);
+	expect(page.url()).toBe(chat);
+	await expect(box(page)).toHaveValue("answer to: wait, one thing");
+});
+
+test("Ed sends and he stays quiet: Play moves on", async ({ page }) => {
+	const asked = await playFirstChat(page);
+	const chat = page.url();
+	await box(page).fill("");
+	await edSends(page, asked, "talk later");
+	await expect(page).not.toHaveURL(chat);
 });
