@@ -37,10 +37,26 @@ class PeachPlay {
 	/** Chats already opened this run, with how new they were: not offered again until he writes. */
 	#seen = new Map<string, number>();
 	#writing = new Map<string, Promise<Ready | null>>();
+	/** What Peach last put in each chat's box, so it can tell its own words from Ed's. */
+	#placed = new Map<string, string>();
 
 	/** Queue admission is synchronous: the inbox already includes distance and presence. */
 	queue(conversations: ConversationsState) {
 		return evaluateQueue(conversations.entries.map(({ data }) => data), conversations.ourProfileId, this.queueOptions, this.current, this.mode === "stopped" ? NOBODY : this.#seen, Date.now(), this.#again ?? this.owed);
+	}
+
+	/** The bar floats over this chat, so its messages need room under them. */
+	covers(conversationId: string): boolean {
+		return this.mode !== "stopped" && this.current === conversationId;
+	}
+
+	placed(conversationId: string, text: string): void {
+		this.#placed.set(conversationId, text);
+	}
+
+	/** Exactly Peach's own words. One changed letter makes them Ed's. */
+	isOwnDraft(conversationId: string, text: string): boolean {
+		return text !== "" && this.#placed.get(conversationId) === text;
 	}
 
 	waiting(conversations: ConversationsState): string[] {
