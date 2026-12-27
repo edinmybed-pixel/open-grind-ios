@@ -1,134 +1,264 @@
-// Peach's own buttons inside Sniffies' bottom bar. Runs in Peach's script world, after the bridge.
+// Runs in the same isolated WKContentWorld as Peach's userscript.
 (function () {
-  if (!globalThis.__openPeach || globalThis.__openPeachBar) return;
-  globalThis.__openPeachBar = true;
+  if (!globalThis.__openPeach || globalThis.__peachSplitBar) return;
 
-  const MIN = 0.7, MAX = 1.2, STEP = 0.1;
   const send = (command, value = null) => {
-    try { window.webkit.messageHandlers.peachStore.postMessage(JSON.stringify(["openPeach:" + command, value])); } catch (_) {}
+    try {
+      window.webkit.messageHandlers.peachStore.postMessage(JSON.stringify(["openPeach:" + command, value]));
+    } catch (_) {}
   };
-  // Peach buzzes on hold gestures; iPhone pages have no vibrate, the app does.
+
+  // iPhone pages have no vibrate. Keep Peach's existing hold gestures.
   if (!navigator.vibrate) {
-    try { Object.defineProperty(navigator, "vibrate", { configurable: true, value: () => { send("buzz"); return true; } }); } catch (_) {}
+    try {
+      Object.defineProperty(navigator, "vibrate", { configurable: true, value: () => { send("buzz"); return true; } });
+    } catch (_) {}
   }
 
-  // Alerts need the server this login lives on. Peach keeps it here once a chat list has loaded from it.
-  let host = "";
-  function shareHost() {
-    let live = "";
-    try { live = sessionStorage.getItem("peach_sniffies_api_host_v1") || ""; } catch (_) {}
-    if (live && live !== host) { host = live; send("host", live); }
-  }
+  const lowerNav = "#lower-nav-zone .nav.bottom";
+  const mapControls = "app-map-controls #map-controls-container";
+  const editable = "textarea, input:not([type=button]):not([type=checkbox]):not([type=radio]), [contenteditable=true]";
+  const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const searchIcon = svg('<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>');
+  const tabs = [
+    ["grindr", "Grindr", '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'],
+    ["rightNow", "Right Now", '<path d="M12 3c-2 4-4 6-4 9a4 4 0 0 0 8 0c0-3-2-5-4-9ZM4 14l-1 3m17-3 1 3m-9 2v2"/>'],
+    ["interest", "Interest", '<path d="M12 2c1 5 6 6 6 12a6 6 0 1 1-12 0c0-2 1-4 3-6 0 3 2 3 2 3s2-4 1-9Z"/>'],
+    ["inbox", "Inbox", '<path d="M3 13l3-8h12l3 8v6H3Z"/><path d="M3 13h5l2 3h4l2-3h5"/>'],
+    ["chat", "Chat", '<path d="M17 10a7 7 0 0 1-7 7H4l1-3a7 7 0 1 1 12-4Z"/><path d="M15 20h6l-1-3a6 6 0 0 0-1-8"/>'],
+    ["map", "Sniffies", '<path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2Zm6-2v16m6-14v16"/>'],
+    ["people", "People", '<circle cx="12" cy="8" r="3"/><path d="M6 21v-2a6 6 0 0 1 12 0v2M4 7a2 2 0 0 0 0 4m16-4a2 2 0 0 1 0 4M3 15a4 4 0 0 0-2 4m20-4a4 4 0 0 1 2 4"/>'],
+    ["settings", "Settings", '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3m10-10h-3M5 12H2m17-7-2 2M7 17l-2 2m14 0-2-2M7 7 5 5"/><circle cx="12" cy="12" r="7"/>'],
+  ];
 
-  let zoom = Number(GM_getValue("openpeach_zoom", 1)) || 1;
-  let panel = null;
-  let announced = false;
-
-  const line = (body) => `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-  const ICONS = {
-    home: line('<path d="M8 8.5 2.5 14 8 19.5"/><path d="M18.5 9.5c-2.3-2-7.5-1-7.5 5 0 5 4.5 8 7.5 9 3-1 7.5-4 7.5-9 0-6-5.2-7-7.5-5Z"/><path d="M18.5 9.5c0-3 1.5-5 4.5-5.5"/>'),
-    zoom: line('<circle cx="12" cy="12" r="8"/><path d="m18 18 6.5 6.5M8.5 12h7"/>'),
-  };
-  const CSS = `
-    #lower-nav-zone .nav.bottom:has(> [data-open-peach]) { grid-template: none !important; grid-auto-flow: column !important; grid-auto-columns: minmax(0, 1fr) !important; }
-    #lower-nav-zone .nav.bottom:has(> [data-open-peach]) > .nav-button { grid-area: auto !important; width: 100% !important; }
-    [data-open-peach="home"] { order: -1; }
-    [data-open-peach] > button { width: 100% !important; height: 50px; padding: 0; border: 0; background: transparent; color: #d4d9e4; display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-    [data-open-peach] > button:active, [data-open-peach] > button[aria-expanded="true"] { color: var(--accent, #4b84e6); }
-    #open-peach-zoom { position: fixed; right: 8px; z-index: 2147483000; display: flex; align-items: center; padding: 4px; border-radius: 28px; background: #131e33; border: 1px solid #2b3d63; box-shadow: 0 6px 24px rgba(0, 0, 0, .5); color: #fff; font: 600 16px/1 Roboto, -apple-system, sans-serif; -webkit-user-select: none; user-select: none; }
-    #open-peach-zoom button { min-width: 48px; height: 48px; padding: 0 6px; border: 0; border-radius: 24px; background: transparent; color: inherit; font: inherit; touch-action: manipulation; }
-    #open-peach-zoom button:active { background: #2b3d63; }
-    #open-peach-zoom button:disabled { opacity: .3; }
-    #open-peach-zoom [data-do="out"], #open-peach-zoom [data-do="in"] { font-size: 26px; font-weight: 400; }
-    #open-peach-zoom [data-do="reset"] { min-width: 60px; }
-    #open-peach-zoom [data-do="reload"] { padding: 0 14px; border-left: 1px solid #2b3d63; border-radius: 0 24px 24px 0; }`;
-
-  function style() {
-    if (document.getElementById("open-peach-bar-style")) return;
-    const node = document.createElement("style");
-    node.id = "open-peach-bar-style";
-    node.textContent = CSS;
-    (document.head || document.documentElement).append(node);
-  }
-
-  function place() {
-    const bar = document.querySelector("#lower-nav-zone .nav.bottom");
-    if (panel && bar) panel.style.bottom = Math.max(8, window.innerHeight - bar.getBoundingClientRect().top + 8) + "px";
-  }
-
-  function paint() {
-    if (!panel) return;
-    panel.querySelector('[data-do="reset"]').textContent = Math.round(zoom * 100) + "%";
-    panel.querySelector('[data-do="out"]').disabled = zoom <= MIN + 0.001;
-    panel.querySelector('[data-do="in"]').disabled = zoom >= MAX - 0.001;
-  }
-
-  function closePanel() {
-    panel?.remove();
-    panel = null;
-    document.querySelector('[data-open-peach="zoom"] > button')?.setAttribute("aria-expanded", "false");
-  }
-
-  function setZoom(next) {
-    zoom = Math.min(MAX, Math.max(MIN, Math.round(next * 10) / 10));
-    send("zoom", zoom);
-    paint();
-  }
-
-  function openPanel() {
-    panel = document.createElement("div");
-    panel.id = "open-peach-zoom";
-    panel.setAttribute("role", "group");
-    panel.setAttribute("aria-label", "Page size");
-    panel.innerHTML = '<button type="button" data-do="out" aria-label="Zoom out">−</button><button type="button" data-do="reset" aria-label="Reset zoom"></button><button type="button" data-do="in" aria-label="Zoom in">+</button><button type="button" data-do="reload">Reload</button>';
-    panel.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const action = event.target.closest("[data-do]")?.dataset.do;
-      if (action === "out") setZoom(zoom - STEP);
-      else if (action === "in") setZoom(zoom + STEP);
-      else if (action === "reset") setZoom(1);
-      else if (action === "reload") { closePanel(); send("reload"); }
-    });
-    document.body.append(panel);
-    document.querySelector('[data-open-peach="zoom"] > button')?.setAttribute("aria-expanded", "true");
-    paint();
-    place();
-  }
-
-  function slot(name, label, act) {
-    const cell = document.createElement("div");
-    cell.className = "nav-button";
-    cell.dataset.openPeach = name;
+  const bar = document.createElement("nav");
+  bar.className = "peach-split-bar";
+  bar.setAttribute("aria-label", "Navigation");
+  const buttons = new Map(tabs.map(([tab, label, icon]) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.setAttribute("aria-label", label);
-    button.innerHTML = ICONS[name];
-    button.addEventListener("click", (event) => { event.stopPropagation(); act(); });
-    cell.append(button);
-    return cell;
+    button.className = "peach-split-tab";
+    if (["chat", "map", "people", "settings"].includes(tab)) button.classList.add("peach-split-blue");
+    if (tab === "chat") button.classList.add("peach-split-divider");
+    button.innerHTML = `${svg(icon)}<span>${label}</span>`;
+    button.addEventListener("click", () => {
+      if (tab === "chat" || tab === "map" || tab === "people") select(tab);
+      else send("grindr", tab);
+    });
+    bar.append(button);
+    return [tab, button];
+  }));
+
+  const sheet = document.createElement("style");
+  sheet.textContent = __SPLIT_BAR_CSS__ + `
+    #lower-nav-zone:has(.peach-split-bar) {
+      padding-bottom: env(safe-area-inset-bottom) !important;
+      background: linear-gradient(90deg, #171717 50%, #0e1c31 50%);
+    }
+    #lower-nav-zone .nav.bottom:has(> .peach-split-bar) {
+      display: block !important;
+      padding: 0 !important;
+      border: 0 !important;
+    }
+    #lower-nav-zone .nav.bottom:has(> .peach-split-bar) > :not(.peach-split-bar) {
+      display: none !important;
+    }
+    #lower-nav-zone .peach-split-bar {
+      zoom: var(--peach-inverse-zoom, 1);
+      padding-inline: max(env(safe-area-inset-left), env(safe-area-inset-right));
+    }
+    #lower-nav-zone .peach-split-bar[hidden] { display: none !important; }
+    ${mapControls} [data-peach-search-replaced] { display: none !important; }
+    ${mapControls} .peach-map-search {
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      margin-inline: auto;
+      border: 0;
+      border-radius: 50%;
+      background: #0f1e35;
+      color: #d4d9e4;
+      cursor: pointer;
+    }
+    .peach-map-search svg { width: 26px; height: 26px; }
+  `;
+
+  let pending = null;
+  let oldPath = "";
+  let announced;
+  let unread;
+  let host = "";
+  let frame = 0;
+  let crosshair;
+  let toolbar;
+
+  function setZoom(zoom) {
+    bar.style.setProperty("--peach-inverse-zoom", String(1 / Math.min(1.2, Math.max(0.7, zoom))));
   }
 
-  function onScreen(cell) {
-    const box = cell.getBoundingClientRect();
-    if (!box.width || !box.height) return false;
-    return cell.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  function badge(tab, visible, label) {
+    const button = buttons.get(tab);
+    const current = button.querySelector(".peach-split-dot");
+    if (visible && !current) {
+      const dot = document.createElement("span");
+      dot.className = "peach-split-dot";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", label);
+      button.append(dot);
+    } else if (!visible) current?.remove();
   }
 
-  // Sniffies rebuilds this bar when it likes, so keep checking that the buttons are still in it.
+  const hostKey = "peach_sniffies_api_host_v1";
+  function updateHost() {
+    let live = "";
+    try { live = sessionStorage.getItem(hostKey) || ""; } catch (_) {}
+    if (live && live !== host) {
+      host = live;
+      send("host", live);
+    }
+  }
+
+  function nativeTabs() {
+    toolbar = document.querySelector(lowerNav);
+    if (!toolbar) return null;
+    const chat = toolbar.querySelector('button[data-testid="chatButtonIcon"]');
+    const people = toolbar.querySelector('button[data-testid="globalChatIcon"]');
+    return chat && people ? { chat, people } : null;
+  }
+
+  function activeTab(path) {
+    if (/^\/chat(?:\/|$)|^\/profile\/[^/]+\/chat(?:\/|$)/.test(path)) return "chat";
+    if (/^\/global-chat(?:\/|$)/.test(path)) return "people";
+    return "map";
+  }
+
+  function select(tab) {
+    if (tab !== "chat" && tab !== "map" && tab !== "people") return;
+    pending = tab;
+    schedule();
+  }
+
+  function goToTab(native) {
+    if (!pending || !native) return;
+    const tab = pending;
+    const path = location.pathname;
+    const current = activeTab(path);
+    const target = tab === "map" ? native[current] : native[tab];
+    if (target?.disabled) return;
+    pending = null;
+    if ((tab === "chat" && path !== "/chat") || (tab === "people" && current !== "people")) {
+      target.click();
+    } else if (tab === "map" && path !== "/") {
+      if (target?.classList.contains("active")) target.click();
+      else {
+        // The map is the Angular root route and has no lower-nav button.
+        // Angular handles browser popstate in the already loaded document.
+        history.pushState(null, "", "/");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+    }
+  }
+
+  const search = document.createElement("button");
+  search.type = "button";
+  search.className = "peach-map-search lower-map-icon";
+  search.setAttribute("aria-label", "Search");
+  search.innerHTML = searchIcon;
+  search.addEventListener("click", () => globalThis.PeachSearch?.open?.());
+
+  function syncSearch() {
+    const target = document.querySelector(`${mapControls} [data-testid="crosshairsIcon"]`)?.closest(".find-on-map");
+    const next = typeof globalThis.PeachSearch?.open === "function" ? target : null;
+    if (crosshair !== next) {
+      crosshair?.removeAttribute("data-peach-search-replaced");
+      search.remove();
+      crosshair = next;
+    }
+    if (crosshair && !search.isConnected) {
+      crosshair.after(search);
+      crosshair.setAttribute("data-peach-search-replaced", "");
+    }
+  }
+
   function sync() {
-    shareHost();
-    const bar = document.querySelector("#lower-nav-zone .nav.bottom");
-    if (!bar) { if (panel) closePanel(); return; }
-    style();
-    if (!bar.querySelector(':scope > [data-open-peach="home"]')) bar.append(slot("home", "Back to Peach", () => { closePanel(); send("home"); }));
-    if (!bar.querySelector(':scope > [data-open-peach="zoom"]')) bar.append(slot("zoom", "Zoom and reload", () => { if (panel) closePanel(); else openPanel(); }));
-    if (!announced && onScreen(bar.querySelector(':scope > [data-open-peach="home"]'))) { announced = true; send("bar"); }
+    frame = 0;
+    if (!document.head) return;
+    if (!sheet.isConnected) document.head.append(sheet);
+    updateHost();
+
+    const native = nativeTabs();
+    if (native) {
+      const nextUnread = Boolean(native.chat.querySelector('[data-testid="chatListNewMsgDot"]'));
+      if (unread !== nextUnread) {
+        unread = nextUnread;
+        badge("chat", unread, "Unread Sniffies messages");
+        send("unread", unread);
+      }
+    }
+    goToTab(native);
+    oldPath = location.pathname;
+    const usable = Boolean(native && !native.chat.disabled && !native.people.disabled);
+    if (usable && bar.parentElement !== toolbar) toolbar.append(bar);
+    if (!usable) bar.remove();
+    if (announced !== usable) {
+      announced = usable;
+      send("bar", usable);
+    }
+    const current = activeTab(oldPath);
+    for (const [tab, button] of buttons) {
+      if (tab === current) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    const keyboard = window.visualViewport;
+    bar.hidden = Boolean(document.activeElement?.matches(editable) && keyboard &&
+      innerHeight - keyboard.height * keyboard.scale > 100);
+    syncSearch();
   }
 
-  document.addEventListener("pointerdown", (event) => {
-    if (panel && !panel.contains(event.target) && !event.target.closest?.('[data-open-peach="zoom"]')) closePanel();
-  }, true);
-  window.addEventListener("resize", () => requestAnimationFrame(place));
-  setInterval(sync, 1000);
-  sync();
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(sync);
+  }
+
+  function relevant(records) {
+    if (oldPath !== location.pathname) return true;
+    const zones = "#lower-nav-zone, app-map-controls";
+    return records.some(({ target, addedNodes, removedNodes }) => {
+      if (bar.contains(target)) return false;
+      if (target instanceof Element && target.closest(zones)) return true;
+      return [...addedNodes, ...removedNodes].some((node) =>
+        node instanceof Element && (node.matches(zones) || node.querySelector(zones)));
+    });
+  }
+
+  globalThis.__peachSplitBar = {
+    select,
+    setZoom,
+    setGrindrUnread: (value) => badge("inbox", value, "Unread Grindr messages"),
+  };
+  const savedZoom = Number(GM_getValue("openpeach_zoom", 1)) || 1;
+  setZoom(Math.round(savedZoom * 10) / 10);
+
+  new MutationObserver((records) => {
+    if (relevant(records)) schedule();
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+  // The userscript writes the host from its API response, which need not also
+  // change a nav element. Observe its exact storage write without a timer.
+  try {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      setItem.call(this, key, value);
+      if (key === hostKey && this === sessionStorage) updateHost();
+    };
+  } catch (_) {}
+
+  document.addEventListener("DOMContentLoaded", schedule);
+  window.addEventListener("popstate", schedule);
+  window.addEventListener("pageshow", schedule);
+  window.visualViewport?.addEventListener("resize", schedule);
+  document.addEventListener("focusin", schedule);
+  document.addEventListener("focusout", schedule);
+  send("ready");
+  schedule();
 })();
