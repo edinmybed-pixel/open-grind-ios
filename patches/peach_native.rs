@@ -20,7 +20,7 @@ use objc2_ui_kit::{
 	UIViewController,
 };
 use serde_json::{Map, Value};
-use tauri::{Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::sync::oneshot;
 
 use crate::presenting::{present_on_top, Presentation};
@@ -70,19 +70,41 @@ const WEB_APP: &str = r#"(function () {
   try { Object.defineProperty(Navigator.prototype, "standalone", { configurable: true, get: function () { return true; } }); } catch (_) {}
 })();"#;
 
-/// Peach's two buttons in Sniffies' bottom bar: back to the app, and page size.
 const BAR: &str = include_str!("peach_sniffies_bar.js");
+const BAR_CSS: &str = include_str!("peach-split-bar.css");
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SniffiesTab {
+	Chat,
+	Map,
+	People,
+}
+
+impl SniffiesTab {
+	fn name(self) -> &'static str {
+		match self {
+			Self::Chat => "chat",
+			Self::Map => "map",
+			Self::People => "people",
+		}
+	}
+}
 
 thread_local! {
 	static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+	static GRINDR_UNREAD: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Screen {
 	controller: Retained<UIViewController>,
-	_delegate: Retained<PeachSniffies>,
+	delegate: Retained<PeachSniffies>,
 }
 
 struct Page {
+	app: AppHandle,
+	document_ready: Cell<bool>,
+	pending_tab: Cell<Option<SniffiesTab>>,
 	webview: RefCell<Option<Retained<UIView>>>,
 	exit: RefCell<Option<Retained<UIView>>>,
 	controller: Retained<AnyObject>,
@@ -156,7 +178,7 @@ define_class!(
 		/// A page that has not drawn the bottom bar yet, or never will, still needs a way out.
 		#[unsafe(method(webView:didStartProvisionalNavigation:))]
 		fn started(&self, _webview: &AnyObject, _navigation: *mut AnyObject) {
-			self.show_exit(true);
+			self.page_will_load();
 		}
 
 		#[unsafe(method(webViewWebContentProcessDidTerminate:))]
@@ -217,9 +239,12 @@ impl PeachSniffies {
 
 	fn obey(&self, command: &str, value: &Value) {
 		match command {
-			"home" => {
-				crate::peach_alerts::seen();
-				close();
+			"grindr" => {
+				if let Some(tab @ ("grindr" | "rightNow" | "interest" | "inbox" | "settings")) =
+					value.as_str()
+				{
+					self.return_to_grindr(tab);
+				}
 			}
 			"host" => {
 				if let Some(host) = value.as_str() {
@@ -227,23 +252,78 @@ impl PeachSniffies {
 				}
 			}
 			"buzz" => buzz(),
-			"reload" => self.reload(),
-			"bar" => self.show_exit(false),
-			"zoom" => {
-				if let Some(zoom) = value.as_f64() {
-					let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
-					self.store(ZOOM_KEY.to_owned(), Value::from(zoom));
-					self.zoom(zoom);
+			"bar" => {
+				if let Some(ready) = value.as_bool() {
+					self.show_exit(!ready);
+				}
+			}
+			"ready" => {
+				self.ivars().document_ready.set(true);
+				self.update_grindr_unread(GRINDR_UNREAD.get());
+				self.flush_tab();
+			}
+			"unread" => {
+				if let Some(unread) = value.as_bool() {
+					let _ = self.ivars().app.emit("peach-split-unread", unread);
 				}
 			}
 			_ => {}
 		}
 	}
 
+	fn return_to_grindr(&self, tab: &str) {
+		self.ivars().pending_tab.set(None);
+		crate::peach_alerts::seen();
+		let _ = self.ivars().app.emit("peach-split-grindr", tab);
+		close();
+	}
+
+	fn evaluate(&self, source: &str) {
+		let page = self.ivars();
+		let webview = page.webview.borrow();
+		let Some(webview) = webview.as_ref() else { return };
+		let frame: Option<&AnyObject> = None;
+		let done: Option<&DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>> = None;
+		unsafe {
+			let _: () = msg_send![
+				&**webview,
+				evaluateJavaScript: &*NSString::from_str(source),
+				inFrame: frame,
+				inContentWorld: &*page.world,
+				completionHandler: done
+			];
+		}
+	}
+
+	fn evaluate_bar(&self, source: &str) {
+		if self.ivars().document_ready.get() {
+			self.evaluate(source);
+		}
+	}
+
+	fn flush_tab(&self) {
+		let page = self.ivars();
+		if page.document_ready.get() {
+			if let Some(tab) = page.pending_tab.take() {
+				self.evaluate_bar(&format!("globalThis.__peachSplitBar?.select('{}')", tab.name()));
+			}
+		}
+	}
+
+	fn update_grindr_unread(&self, unread: bool) {
+		self.evaluate_bar(&format!("globalThis.__peachSplitBar?.setGrindrUnread({unread})"));
+	}
+
 	fn zoom(&self, zoom: f64) {
 		if let Some(webview) = &*self.ivars().webview.borrow() {
 			let _: () = unsafe { msg_send![&**webview, setPageZoom: zoom] };
 		}
+		self.evaluate_bar(&format!("globalThis.__peachSplitBar?.setZoom({zoom})"));
+	}
+
+	fn page_will_load(&self) {
+		self.ivars().document_ready.set(false);
+		self.show_exit(true);
 	}
 
 	fn show_exit(&self, shown: bool) {
@@ -274,7 +354,10 @@ impl PeachSniffies {
 			user_script(&BRIDGE.replace("__STORE__", &store), &page.world);
 		let extras = [
 			user_script(WEB_APP, &page.site_world),
-			user_script(BAR, &page.world),
+			user_script(
+				&BAR.replace("__SPLIT_BAR_CSS__", &Value::String(BAR_CSS.to_owned()).to_string()),
+				&page.world,
+			),
 		];
 		unsafe {
 			let _: () = msg_send![&*page.controller, removeAllUserScripts];
@@ -291,6 +374,7 @@ impl PeachSniffies {
 	}
 
 	fn reload(&self) {
+		self.page_will_load();
 		if let Some(webview) = &*self.ivars().webview.borrow() {
 			let _: *mut AnyObject = unsafe { msg_send![&**webview, reload] };
 		}
@@ -433,13 +517,28 @@ fn ask(
 	}
 }
 
-fn save(file: &PathBuf, store: &Map<String, Value>) {
-	let written = serde_json::to_vec(store)
+fn read_store(file: &std::path::Path) -> Map<String, Value> {
+	fs::read(file)
+		.ok()
+		.and_then(|bytes| serde_json::from_slice(&bytes).ok())
+		.unwrap_or_default()
+}
+
+fn zoom_percent(store: &Map<String, Value>) -> u8 {
+	let zoom = store.get(ZOOM_KEY).and_then(Value::as_f64).unwrap_or(1.0);
+	(zoom.clamp(ZOOM_MIN, ZOOM_MAX) * 10.0).round() as u8 * 10
+}
+
+fn write_store(file: &std::path::Path, store: &Map<String, Value>) -> Result<(), String> {
+	let bytes = serde_json::to_vec(store).map_err(|error| error.to_string())?;
+	let temporary = file.with_extension("tmp");
+	fs::write(&temporary, bytes)
+		.and_then(|()| fs::rename(&temporary, file))
 		.map_err(|error| error.to_string())
-		.and_then(|bytes| {
-			fs::write(file, bytes).map_err(|error| error.to_string())
-		});
-	if let Err(error) = written {
+}
+
+fn save(file: &std::path::Path, store: &Map<String, Value>) {
+	if let Err(error) = write_store(file, store) {
 		tracing::warn!("[{TAG}] could not save Peach's settings: {error}");
 	}
 }
@@ -480,25 +579,9 @@ pub(crate) fn tell_peach(chats: &[(String, String)]) {
 		"document.dispatchEvent(new CustomEvent('peach:new-messages', {{ detail: {} }}));",
 		serde_json::json!({ "chats": chats })
 	);
-	SCREEN.with(|screen| {
-		let screen = screen.borrow();
-		let Some(screen) = screen.as_ref() else { return };
-		let page = screen._delegate.ivars();
-		let webview = page.webview.borrow();
-		let Some(webview) = webview.as_ref() else { return };
-		let frame: Option<&AnyObject> = None;
-		let done: Option<&block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>> =
-			None;
-		unsafe {
-			let _: () = msg_send![
-				&**webview,
-				evaluateJavaScript: &*NSString::from_str(&script),
-				inFrame: frame,
-				inContentWorld: &*page.world,
-				completionHandler: done
-			];
-		}
-	});
+	if let Some(page) = active_page() {
+		page.evaluate(&script);
+	}
 }
 
 pub(crate) fn sniffies_on_screen() -> bool {
@@ -595,9 +678,9 @@ fn lay_out(view: &UIView, webview: &UIView, exit: &UIView) {
 		pin(&left, &safe_left, EXIT_MARGIN);
 		let width: Retained<AnyObject> = msg_send![exit, widthAnchor];
 		let height: Retained<AnyObject> = msg_send![exit, heightAnchor];
-		for size in [width, height] {
+		for (size, points) in [(width, 66.0), (height, EXIT_SIZE)] {
 			let constraint: Retained<AnyObject> =
-				msg_send![&*size, constraintEqualToConstant: EXIT_SIZE];
+				msg_send![&*size, constraintEqualToConstant: points];
 			let _: () = msg_send![&*constraint, setActive: true];
 		}
 	}
@@ -605,8 +688,11 @@ fn lay_out(view: &UIView, webview: &UIView, exit: &UIView) {
 
 fn exit_button(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
 	let buttons = class(c"UIButton")?;
-	let images = class(c"UIImage")?;
-	let handler = RcBlock::new(|_: NonNull<UIAction>| close());
+	let handler = RcBlock::new(|_: NonNull<UIAction>| {
+		if let Some(page) = active_page() {
+			page.return_to_grindr("grindr");
+		}
+	});
 	unsafe {
 		let action =
 			UIAction::actionWithHandler(RcBlock::as_ptr(&handler), mtm);
@@ -615,14 +701,8 @@ fn exit_button(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
 			buttonWithType: SYSTEM_BUTTON,
 			primaryAction: &*action
 		];
-		let image: Option<Retained<AnyObject>> = msg_send![
-			images,
-			systemImageNamed: &*NSString::from_str("chevron.left")
-		];
-		let _: () = msg_send![&*button, setImage: image.as_deref(), forState: 0usize];
 		let _: () = msg_send![
-			&*button,
-			setAccessibilityLabel: &*NSString::from_str("Back to Peach")
+			&*button, setTitle: &*NSString::from_str("Grindr"), forState: 0usize
 		];
 		button.setTintColor(Some(&UIColor::whiteColor()));
 		button.setBackgroundColor(Some(&UIColor::colorWithWhite_alpha(
@@ -636,14 +716,12 @@ fn exit_button(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
 
 fn build(
 	mtm: MainThreadMarker,
+	app: AppHandle,
 	script: Option<String>,
 	token: Option<String>,
 	store_file: PathBuf,
 ) -> Option<Screen> {
-	let mut store = fs::read(&store_file)
-		.ok()
-		.and_then(|bytes| serde_json::from_slice(&bytes).ok())
-		.unwrap_or_else(Map::new);
+	let mut store = read_store(&store_file);
 	if let Some(token) = token {
 		store.insert(TOKEN_KEY.to_owned(), Value::String(token));
 		save(&store_file, &store);
@@ -667,10 +745,13 @@ fn build(
 		)
 	});
 
-	let zoom = store.get(ZOOM_KEY).and_then(Value::as_f64);
+	let zoom = f64::from(zoom_percent(&store)) / 100.0;
 	let delegate = PeachSniffies::new(
 		mtm,
 		Page {
+			app,
+			document_ready: Cell::new(false),
+			pending_tab: Cell::new(None),
 			webview: RefCell::new(None),
 			exit: RefCell::new(None),
 			controller: controller.clone(),
@@ -733,15 +814,13 @@ fn build(
 	lay_out(&view, &webview, &exit);
 	*delegate.ivars().webview.borrow_mut() = Some(webview.clone());
 	*delegate.ivars().exit.borrow_mut() = Some(exit);
-	if let Some(zoom) = zoom {
-		delegate.zoom(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
-	}
+	delegate.zoom(zoom);
 
 	let home = NSURL::URLWithString(&NSString::from_str(HOME))?;
 	load(&webview, &home);
 	Some(Screen {
 		controller: content,
-		_delegate: delegate,
+		delegate,
 	})
 }
 
@@ -827,8 +906,9 @@ pub async fn peach_sniffies_open(
 		.app_local_data_dir()
 		.map_err(|error| error.to_string())?;
 	let _ = fs::create_dir_all(&folder);
+	let app = window.app_handle().clone();
 	present(&window, move |mtm| {
-		let screen = build(mtm, script, token, folder.join(STORE_FILE))
+		let screen = build(mtm, app, script, token, folder.join(STORE_FILE))
 			.ok_or("this iPhone can't open the Sniffies screen")?;
 		let controller = screen.controller.clone();
 		SCREEN.with(|current| *current.borrow_mut() = Some(screen));
@@ -860,16 +940,91 @@ pub fn peach_sniffies_chat(window: WebviewWindow, profile: String) {
 		return;
 	}
 	with_webview(&window, TAG, move |_, _| {
-		let page = SCREEN.with(|screen| {
-			screen.borrow().as_ref().map(|screen| screen._delegate.clone())
-		});
+		let page = active_page();
 		let url = NSURL::URLWithString(&NSString::from_str(&format!(
 			"{HOME}profile/{profile}/chat"
 		)));
 		if let (Some(page), Some(url)) = (page, url) {
+			page.ivars().pending_tab.set(None);
+			page.page_will_load();
 			if let Some(webview) = &*page.ivars().webview.borrow() {
 				load(webview, &url);
 			}
 		}
 	});
+}
+
+
+fn active_page() -> Option<Retained<PeachSniffies>> {
+	SCREEN.with(|screen| {
+		screen.borrow().as_ref().map(|screen| screen.delegate.clone())
+	})
+}
+
+#[tauri::command]
+pub fn peach_sniffies_tab(window: WebviewWindow, tab: SniffiesTab) {
+	with_webview(&window, TAG, move |_, _| {
+		if let Some(page) = active_page() {
+			page.ivars().pending_tab.set(Some(tab));
+			page.flush_tab();
+		}
+	});
+}
+
+#[tauri::command]
+pub fn peach_sniffies_grindr_unread(window: WebviewWindow, unread: bool) {
+	with_webview(&window, TAG, move |_, _| {
+		GRINDR_UNREAD.set(unread);
+		if let Some(page) = active_page() {
+			page.update_grindr_unread(unread);
+		}
+	});
+}
+
+#[tauri::command]
+pub async fn peach_sniffies_zoom(window: WebviewWindow, percent: Option<u8>) -> Result<u8, String> {
+	let folder = window.app_handle().path().app_local_data_dir().map_err(|error| error.to_string())?;
+	let (answer, answered) = oneshot::channel();
+	window.run_on_main_thread(move || {
+		let result = (|| {
+			let file = folder.join(STORE_FILE);
+			let page = active_page();
+			let mut store = page.as_ref().map_or_else(
+				|| read_store(&file),
+				|page| page.ivars().store.borrow().clone(),
+			);
+			if let Some(percent) = percent {
+				if !(70..=120).contains(&percent) || percent % 10 != 0 {
+					return Err("Choose a page zoom between 70% and 120%.".into());
+				}
+				let zoom = f64::from(percent) / 100.0;
+				fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+				store.insert(ZOOM_KEY.to_owned(), Value::from(zoom));
+				write_store(&file, &store)?;
+				if let Some(page) = page {
+					*page.ivars().store.borrow_mut() = store;
+					page.ivars().stale_bridge.set(true);
+					page.zoom(zoom);
+				}
+				Ok(percent)
+			} else {
+				Ok(zoom_percent(&store))
+			}
+		})();
+		let _ = answer.send(result);
+	}).map_err(|error| error.to_string())?;
+	answered.await.map_err(|_| "Sniffies settings are unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn peach_sniffies_reload(window: WebviewWindow) -> Result<bool, String> {
+	let (answer, answered) = oneshot::channel();
+	window.run_on_main_thread(move || {
+		let page = active_page();
+		if let Some(page) = &page {
+			page.reload();
+		}
+		let _ = answer.send(page.is_some());
+	}).map_err(|error| error.to_string())?;
+	answered.await.map_err(|_| "Sniffies settings are unavailable".to_owned())
 }

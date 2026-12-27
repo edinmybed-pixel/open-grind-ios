@@ -4,6 +4,7 @@
 // No token or conversation data is written by this installer.
 import fs from "node:fs";
 import path from "node:path";
+import { installSplitBar } from "./split-bar/install.mjs";
 import { installNeedsReply } from "./needs-reply/install.mjs";
 const root = path.resolve(process.argv[2] || ".");
 const dir = path.join(root, "src/routes/(protected)/chat/[conversationId]/message-composer");
@@ -1097,6 +1098,14 @@ console.log("Instant send button installed.");
             #[cfg(target_os = "ios")]
             peach_native::peach_sniffies_chat,
             #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_tab,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_grindr_unread,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_zoom,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_reload,
+            #[cfg(target_os = "ios")]
             peach_alerts::peach_sniffies_wanted,
             #[cfg(target_os = "ios")]
             peach_alerts::peach_push_offered,
@@ -1138,121 +1147,13 @@ console.log("Instant send button installed.");
   peachPatch("src-tauri/src/api/push/helper/ios.rs", '\ttao::platform::ios::set_open_url_handler(move |url| {\n', '\ttao::platform::ios::set_open_url_handler(move |url| {\n\t\tif crate::peach_alerts::opened(url) {\n\t\t\treturn;\n\t\t}\n');
   // Without this key iOS kills the app when a page offers "Take Photo".
   peachPatch("src-tauri/Info.ios.plist", '\t<key>NSLocationWhenInUseUsageDescription</key>', '\t<key>NSCameraUsageDescription</key>\n\t<string>Peach uses your camera when you take a photo to send in Sniffies.</string>\n\t<key>NSLocationWhenInUseUsageDescription</key>');
-  fs.writeFileSync(path.join(root, "src/lib/peach-sniffies.ts"), `import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { toast } from "svelte-sonner";
-
-import { loadPeachSettings } from "#lib/peach-settings.ts";
-import { currentPlatform } from "#lib/platform/os.ts";
-
-const PEACH_SCRIPT = "https://peach-shadow-updates.vercel.app/peach/peach.user.js";
-const SCRIPT_TIMEOUT_MS = 15_000;
-
-let opening = false;
-
-async function peachScript(): Promise<string | null> {
-	try {
-		const response = await fetch(PEACH_SCRIPT, { credentials: "omit", signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS) });
-		const source = response.ok ? await response.text() : "";
-		return source.includes("==UserScript==") ? source : null;
-	} catch (error) {
-		console.error(error);
-		return null;
-	}
-}
-
-async function peachToken(): Promise<string | null> {
-	try {
-		return (await loadPeachSettings()).config?.token ?? null;
-	} catch (error) {
-		console.error(error);
-		return null;
-	}
-}
-
-/** A tapped Sniffies alert opens its chat, also when the tap is what started the app. */
-export function followSniffiesAlerts(): () => void {
-	if (currentPlatform() !== "ios") return () => {};
-	const connect = async () => {
-		const waiting = "peach-push";
-		toast.loading("Signing up for Sniffies alerts", { id: waiting, duration: Infinity });
-		try {
-			await invoke("peach_push_accept");
-			toast.success("Sniffies alerts are on. Peach Alerts will show them.", { id: waiting, duration: 6000 });
-		} catch (error) {
-			toast.error(String(error), { id: waiting, duration: 12000, action: { label: "Try again", onClick: () => void connect() } });
-		}
-	};
-	const open = async () => {
-		if (await invoke<boolean>("peach_push_offered")) {
-			toast("Send your Sniffies alerts to Peach Alerts?", {
-				id: "peach-push",
-				description: "Only say yes if you just tapped Connect there.",
-				duration: Infinity,
-				action: { label: "Turn on", onClick: (event: MouseEvent) => { event.preventDefault(); void connect(); } },
-				cancel: { label: "No", onClick: () => void invoke("peach_push_declined").catch(console.error) },
-			});
-		}
-		const profile = await invoke<string | null>("peach_sniffies_wanted");
-		if (profile === null) return;
-		await openSniffies();
-		if (profile) await invoke("peach_sniffies_chat", { profile });
-	};
-	const listening = listen("peach-open-sniffies", () => void open().catch(console.error));
-	void open().catch(console.error);
-	return () => void listening.then((stop) => stop()).catch(console.error);
-}
-
-export async function openSniffies(): Promise<void> {
-	if (opening || currentPlatform() !== "ios") return;
-	opening = true;
-	const waiting = "peach-sniffies";
-	try {
-		if (await invoke<boolean>("peach_sniffies_show")) return;
-		toast.loading("Opening Sniffies with Peach", { id: waiting });
-		const [script, token] = await Promise.all([peachScript(), peachToken()]);
-		await invoke("peach_sniffies_open", { script, token });
-		toast.dismiss(waiting);
-		if (script === null) toast.error("Peach didn't load, so this is plain Sniffies. Close Peach fully and try again.");
-	} catch (error) {
-		console.error(error);
-		toast.error("Couldn't open Sniffies: " + String(error), { id: waiting });
-	} finally {
-		opening = false;
-	}
-}
-`);
-  const barPath = path.join(root, "src/lib/components/shared/NavBar.svelte");
-  let n = fs.readFileSync(barPath, "utf8");
-  n = replaceOnce(n, '\timport FireIcon from "phosphor-svelte/lib/FireIcon";', '\timport FireIcon from "phosphor-svelte/lib/FireIcon";\n\timport MapTrifoldIcon from "phosphor-svelte/lib/MapTrifoldIcon";');
-  n = replaceOnce(n, '\timport { softKeyboardShrinksPage }', '\timport { openSniffies } from "#lib/peach-sniffies.ts";\n\timport { softKeyboardShrinksPage }');
-  n = replaceOnce(n, '"interest", "inbox", "me"] as const', '"interest", "inbox", "sniffies", "me"] as const');
-  n = replaceOnce(n, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
-				{/if}
-			</a>
-`, `					{@render dot(t("shell.navBar.a11y.unreadMessages"))}
-				{/if}
-			</a>
-			<a
-				href="https://sniffies.com/"
-				data-slot="peach-sniffies-tab"
-				data-active={false}
-				onclick={(event) => {
-					event.preventDefault();
-					void openSniffies();
-				}}
-				{@attach tabs.item("sniffies")}
-			>
-				<MapTrifoldIcon weight="fill" />
-				{@render label("Sniffies")}
-			</a>
-`);
-  fs.writeFileSync(barPath, n);
+  fs.copyFileSync(new URL("./split-bar/peach-sniffies.ts", import.meta.url), path.join(root, "src/lib/peach-sniffies.ts"));
+  installSplitBar(root, replaceOnce, appearancePage);
 
   const shellPath = path.join(root, "src/routes/(protected)/+layout.svelte");
   let shell = fs.readFileSync(shellPath, "utf8");
-  shell = replaceOnce(shell, '\timport { startOnlineHeartbeat }', '\timport { followSniffiesAlerts } from "#lib/peach-sniffies.ts";\n\timport { startOnlineHeartbeat }');
-  shell = replaceOnce(shell, '\t$effect(() => listenForMedia());\n', '\t$effect(() => listenForMedia());\n\t$effect(() => followSniffiesAlerts());\n');
+  shell = replaceOnce(shell, '\timport { startOnlineHeartbeat }', '\timport { followSniffiesAlerts, followSplitBar } from "#lib/peach-sniffies.ts";\n\timport { startOnlineHeartbeat }');
+  shell = replaceOnce(shell, '\t$effect(() => listenForMedia());\n', '\t$effect(() => listenForMedia());\n\t$effect(() => followSplitBar());\n\t$effect(() => followSniffiesAlerts());\n');
   fs.writeFileSync(shellPath, shell);
 
   // 4) Light Stealth: light keyboard and dark status bar text, from the system rather than CSS.
