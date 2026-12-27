@@ -21,6 +21,11 @@ async function take(name, forget) {
   return found.json();
 }
 
+async function keep(name, value) {
+  const box = await caches.open("peach-alerts");
+  await box.put("/_" + name, new Response(JSON.stringify(value)));
+}
+
 const standalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 
 async function refresh() {
@@ -31,6 +36,13 @@ async function refresh() {
   if (!signup || Notification.permission !== "granted") return show("start");
   $("to-peach").href = APP + "push?s=" + pack(signup.toJSON());
   const last = await take("last", false);
+  const asked = await take("asked", false);
+  // Peach can't report back here, so only an alert that really arrived counts as connected.
+  $("state").textContent = last ? "Sniffies alerts are working on this phone."
+    : asked ? "If Peach said alerts are on, you're set. This changes when the first one arrives."
+    : "This phone is ready. Connect it to your Sniffies login in Peach.";
+  $("to-peach").textContent = last || asked ? "Connect again" : "Connect to Peach";
+  $("to-peach").classList.toggle("main", !last);
   $("last").textContent = last
     ? "Last Sniffies alert: " + new Date(last.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) + (last.chat ? "" : " (it didn't say which chat)")
     : "No Sniffies alerts yet.";
@@ -70,8 +82,11 @@ $("test").addEventListener("click", async () => {
 $("off").addEventListener("click", async () => {
   const worker = await navigator.serviceWorker.ready;
   await (await worker.pushManager.getSubscription())?.unsubscribe();
+  await take("asked", true);
+  await take("last", true);
   await refresh();
 });
+$("to-peach").addEventListener("click", () => { keep("asked", { at: Date.now() }); });
 $("back").addEventListener("click", () => refresh());
 // Still here a moment after tapping: no app on this phone knows the link, so it is a Peach from before alerts.
 for (const id of ["to-peach", "go"]) $(id).addEventListener("click", () => {

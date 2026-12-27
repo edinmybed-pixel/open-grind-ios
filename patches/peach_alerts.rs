@@ -40,7 +40,8 @@ const FILE: &str = "peach-alerts.json";
 const PREFIX: &str = "peach-sniffies-";
 const EVENT: &str = "peach-open-sniffies";
 const DEFAULT_HOST: &str = "uswapi2.sniffies.com";
-const EVERY: Duration = Duration::from_secs(60);
+const EVERY_MS: i64 = 60 * 1000;
+const TICK: Duration = Duration::from_secs(5);
 const BACKGROUND_EVERY_SECONDS: i64 = 15 * 60;
 const TIMEOUT_SECONDS: f64 = 20.0;
 const MOST_ALERTS: usize = 3;
@@ -58,7 +59,7 @@ const LINK_CHAT: &str = "peachapp://sniffies";
 /// Peach Alerts only runs from the iPhone Home Screen, so its address is always one of Apple's.
 const APPLE_PUSH: &str = "https://web.push.apple.com/";
 const LONGEST_SIGNUP: usize = 4096;
-const SIGN_UP_AGAIN_MS: i64 = 24 * 60 * 60 * 1000;
+const SIGN_UP_AGAIN_MS: i64 = 60 * 60 * 1000;
 /// After a tap on a real push alert, these local ones would only repeat it.
 const PUSH_TRUSTED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -150,6 +151,8 @@ pub fn signed_in(host: &str) {
 		change(|state| {
 			host.clone_into(&mut state.host);
 			state.since = now_ms();
+			// A new login doesn't have the push address yet.
+			state.push_signed_up = 0;
 		});
 	}
 }
@@ -186,8 +189,15 @@ pub fn install(app: &AppHandle) {
 		return;
 	}
 	tauri::async_runtime::spawn(async {
+		// The clock on the wall, not a one-minute sleep: iOS freezes a sleep while the app is closed, so
+		// coming back used to wait out the rest of that minute first.
+		let mut checked = 0;
 		loop {
-			tokio::time::sleep(EVERY).await;
+			tokio::time::sleep(TICK).await;
+			if (0..EVERY_MS).contains(&(now_ms() - checked)) {
+				continue;
+			}
+			checked = now_ms();
 			check().await;
 			sign_up_again().await;
 		}
@@ -216,6 +226,7 @@ pub fn refresh_began() {
 
 pub async fn refreshed() {
 	check().await;
+	sign_up_again().await;
 	if !read().host.is_empty() {
 		crate::api::push::ios::ask_for_refresh(
 			now_ms() / 1000 + BACKGROUND_EVERY_SECONDS,
@@ -335,7 +346,10 @@ fn fresh(answer: &Value, announced: &HashMap<String, String>) -> Vec<Alert> {
 				at: at.to_owned(),
 				profile: profile.map(str::to_owned),
 				title: title(him),
-				text: preview(last, words),
+				text: match late(at, now_ms()) {
+					Some(ago) => format!("{ago} \u{b7} {}", preview(last, words)),
+					None => preview(last, words),
+				},
 				words: words.chars().take(WORDS_LENGTH).collect(),
 				photo: him.and_then(photo),
 				picture: None,
@@ -411,6 +425,37 @@ fn photo(him: &Value) -> Option<String> {
 	path.chars()
 		.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 		.then(|| path.to_owned())
+}
+
+/// "12 min ago", once a message is old enough that the alert would look like it just came in.
+fn late(at: &str, now: i64) -> Option<String> {
+	let minutes = (now - sent_ms(at)?) / 60_000;
+	match minutes {
+		i64::MIN..=1 => None,
+		2..=59 => Some(format!("{minutes} min ago")),
+		60..=1439 => Some(format!("{} h ago", minutes / 60)),
+		_ => Some(format!("{} d ago", minutes / 1440)),
+	}
+}
+
+/// Sniffies writes times as 2026-12-26T22:47:28.123Z. Anything else is left alone.
+fn sent_ms(at: &str) -> Option<i64> {
+	if !at.ends_with('Z') || at.get(10..11)? != "T" {
+		return None;
+	}
+	let number = |from: usize, to: usize| at.get(from..to)?.parse::<i64>().ok();
+	let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+	let (hour, minute, second) =
+		(number(11, 13)?, number(14, 16)?, number(17, 19)?);
+	// Days since 1970, counting years from March so a leap day comes last.
+	let year = if month <= 2 { year - 1 } else { year };
+	let era = year.div_euclid(400);
+	let of_era = year.rem_euclid(400);
+	let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+	let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100
+		+ of_year
+		- 719_468;
+	Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000)
 }
 
 fn preview(last: &Value, words: &str) -> String {
@@ -655,7 +700,7 @@ async fn sign_up(app: &AppHandle, address: &Value) -> Result<(), String> {
 	.await
 }
 
-/// Sniffies drops addresses, on a logout for one, so repeat the signup once a day.
+/// Sniffies drops addresses, on a logout for one, so repeat the signup every hour.
 async fn sign_up_again() {
 	let state = read();
 	let (Some(app), Some(address)) = (APP.get(), &state.push) else {
