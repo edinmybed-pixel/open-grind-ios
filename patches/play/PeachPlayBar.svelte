@@ -26,7 +26,6 @@
 	const here = $derived(chat === undefined || peachPlay.current === chat.conversationId);
 	const visible = $derived(chat === undefined ? true : peachPlay.mode !== "stopped" && here);
 	let writing = $state(false);
-	let written = "";
 	let openedOn: string | undefined;
 	let handledFor = "";
 
@@ -56,18 +55,26 @@
 		openedOn = state.conversationId;
 		handledFor = turn;
 		if (mine) {
-			// Ed just sent: on to the next guy.
-			if (!first) setTimeout(() => { if (peachPlay.mode === "playing" && peachPlay.current === state.conversationId) void peachPlay.next(conversations); }, 900);
+			// Ed just sent: on to the next guy, unless this one already wrote back.
+			if (!first) setTimeout(() => { if (peachPlay.mode === "playing" && peachPlay.current === state.conversationId && newestTurn(state.messages)?.senderId === state.ourProfileId) void peachPlay.next(conversations); }, 900);
 			return;
 		}
 		void peachPlay.prepareNext(conversations, state.ourProfileId);
-		if (composer?.peachDraft().trim()) return;
+		// He wrote again before Ed sent: Peach's old draft answers the wrong message. Ed's own words stay.
+		const inBox = composer?.peachDraft() ?? "";
+		if (peachPlay.isOwnDraft(state.conversationId, inBox)) composer?.peachSetDraft("");
+		else if (inBox.trim()) return;
 		writing = true;
 		try {
 			const reply = await peachPlay.reply(state);
+			// Paused while it was being written: keep it out of the box until Resume.
+			if (peachPlay.mode !== "playing") {
+				if (handledFor === turn) handledFor = "";
+				return;
+			}
 			if (reply && peachPlay.current === state.conversationId && newestTurn(state.messages)?.messageId === messageId && !composer?.peachDraft().trim()) {
-				written = reply;
 				composer?.peachSetDraft(reply);
+				peachPlay.placed(state.conversationId, composer?.peachDraft() ?? "");
 			}
 		} catch (error) {
 			const why = error instanceof Error ? error.message : "Peach couldn't write this one.";
@@ -81,7 +88,7 @@
 
 	function next() {
 		// Peach's own unsent draft doesn't stay behind in his chat.
-		if (written && composer?.peachDraft() === written) composer.peachSetDraft("");
+		if (chat && composer && peachPlay.isOwnDraft(chat.conversationId, composer.peachDraft())) composer.peachSetDraft("");
 		void (answered ? peachPlay.next(conversations) : peachPlay.skip(conversations));
 	}
 </script>

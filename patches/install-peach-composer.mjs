@@ -1292,7 +1292,9 @@ function wordsUnderMedia(body: unknown): string {
   fs.writeFileSync(path.join(chatDir, "PeachPlayBar.svelte"), from("PeachPlayBar.svelte"));
   const screenPath = path.join(chatDir, "[conversationId]/ConversationScreen.svelte");
   let screen = fs.readFileSync(screenPath, "utf8");
-  screen = replaceOnce(screen, '\timport ConversationMessages from "./messages/ConversationMessages.svelte";', '\timport ConversationMessages from "./messages/ConversationMessages.svelte";\n\timport PeachPlayBar from "../PeachPlayBar.svelte";');
+  screen = replaceOnce(screen, '\timport ConversationMessages from "./messages/ConversationMessages.svelte";', '\timport ConversationMessages from "./messages/ConversationMessages.svelte";\n\timport { peachPlay } from "#lib/peach-play.svelte.ts";\n\timport PeachPlayBar from "../PeachPlayBar.svelte";');
+  // The bar is 48px tall and sits 8px above the composer: keep his last message above it.
+  screen = replaceOnce(screen, "\t<ConversationMessages\n\t\t{composerHeight}\n", "\t<ConversationMessages\n\t\tcomposerHeight={composerHeight + (!leaving && peachPlay.covers(conversationState.conversationId) ? 56 : 0)}\n");
   screen = replaceOnce(screen, "\t<MessageComposer\n", "\t{#if !leaving}<PeachPlayBar chat={conversationState} {composer} bottom={composerHeight} />{/if}\n\t<MessageComposer\n");
   fs.writeFileSync(screenPath, screen);
   const inboxPath = path.join(chatDir, "+layout@(protected).svelte");
