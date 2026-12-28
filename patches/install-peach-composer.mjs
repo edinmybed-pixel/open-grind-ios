@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { installSplitBar } from "./split-bar/install.mjs";
 import { installNeedsReply } from "./needs-reply/install.mjs";
+import { installUniversalIPad } from "./install-ipad.mjs";
 const root = path.resolve(process.argv[2] || ".");
 const dir = path.join(root, "src/routes/(protected)/chat/[conversationId]/message-composer");
 const composer = path.join(dir, "MessageComposer.svelte");
@@ -322,9 +323,10 @@ console.log("Native paperclip relocated; original attachment action preserved.")
 // Leave productName and executable paths intact: upstream package-ios-sideload
 // and verifyIpa rely on Payload/Open Grind.app. Set the visible Home Screen name
 // during Info.plist normalization before the existing signature is made.
+installUniversalIPad(root);
 const packager = path.join(root, "scripts/package-ios-sideload.ts");
 let packageSource = fs.readFileSync(packager, "utf8");
-packageSource = replaceOnce(packageSource, "await Bun.write(path, plistXml(sideloadInfoPlist(info)));", 'info.CFBundleDisplayName = "Peach";\n\tawait Bun.write(path, plistXml(sideloadInfoPlist(info)));');
+packageSource = replaceOnce(packageSource, "await Bun.write(path, plistXml(sideloadInfoPlist(info)));", 'info.CFBundleDisplayName = "Peach";\n\tconst peachInfo = { ...sideloadInfoPlist(info), UIDeviceFamily: info.UIDeviceFamily, "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"] };\n\tReflect.deleteProperty(peachInfo, "UIRequiresFullScreen");\n\tawait Bun.write(path, plistXml(peachInfo));');
 fs.writeFileSync(packager, packageSource);
 const brandConfig = JSON.parse(fs.readFileSync(conf, "utf8"));
 for (const w of brandConfig.app.windows ?? []) if (w.title === "Open Grind") w.title = brand;

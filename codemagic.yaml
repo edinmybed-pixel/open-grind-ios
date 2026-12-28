@@ -125,6 +125,7 @@ workflows:
           cd "$CM_BUILD_DIR/open-grind"
           nix develop .#web --command bash -s <<'PEACH_BUILD'
           set -euo pipefail
+          node --test "$CM_BUILD_DIR/patches/install-ipad.test.mjs"
           node "$CM_BUILD_DIR/patches/install-peach-composer.mjs" "$PWD"
           build_number="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-}}"
           [[ "$build_number" =~ ^[1-9][0-9]*$ ]] || { echo "Missing Codemagic build number" >&2; exit 1; }
@@ -152,10 +153,10 @@ workflows:
             --output-format human-readable-text --errors --warnings \
             --output-partial-info-plist "$catalog/Info.plist" \
             --app-icon AppIcon --include-all-app-icons --platform iphoneos \
-            --target-device iphone --minimum-deployment-target 16.4
+            --target-device iphone --target-device ipad --minimum-deployment-target 16.4
           test -s "$catalog/Assets.car"
           test -s "$catalog/AppIcon60x60@2x.png"
-          cp "$catalog/Assets.car" "$catalog/AppIcon60x60@2x.png" src-tauri/gen/apple/AppIcon/
+          cp "$catalog/Assets.car" "$catalog"/AppIcon*.png src-tauri/gen/apple/AppIcon/
           qlmanage -t -s 1024 -o "$catalog" contrib/logo/app-icon.svg >/dev/null 2>&1
           test -s "$catalog/app-icon.svg.png"
           for target in src-tauri/icons/32x32.png src-tauri/icons/64x64.png src-tauri/icons/128x128.png src-tauri/icons/128x128@2x.png src-tauri/icons/icon.png src/lib/assets/favicon.png; do
@@ -199,6 +200,15 @@ workflows:
           test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$PEACH_BUILD_CODE"
           test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = "Peach"
           test -s "$app/Assets.car"
+          # The finished IPA must be genuinely universal, not an iPhone compatibility app.
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as f: info = plistlib.load(f)
+          assert set(info.get("UIDeviceFamily", [])) == {1, 2}, info.get("UIDeviceFamily")
+          assert set(info.get("UISupportedInterfaceOrientations~ipad", [])) == {"UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"}
+          assert not info.get("UIRequiresFullScreen", False)
+          print("Verified native iPhone and iPad support in packaged IPA")
+          PY
           # Fail the build rather than deliver an IPA without the Peach UI.
           grep -R -lF 'peach-composer-trigger' build > "$out/peach-bundle-proof.txt"
           test -s "$out/peach-bundle-proof.txt"
@@ -216,6 +226,7 @@ workflows:
             echo "bundle id: $(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")"
             echo "version: $(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist") ($(plutil -extract CFBundleVersion raw -o - "$app/Info.plist"))"
             echo "min iOS: $(plutil -extract MinimumOSVersion raw -o - "$app/Info.plist")"
+            echo "device families: $(plutil -extract UIDeviceFamily json -o - "$app/Info.plist")"
             echo "platform: $(plutil -extract DTPlatformName raw -o - "$app/Info.plist") SDK $(plutil -extract DTSDKBuild raw -o - "$app/Info.plist") Xcode $(plutil -extract DTXcodeBuild raw -o - "$app/Info.plist")"
             echo "executable: $(file "$app/$exe")"
             echo "archs: $(lipo -archs "$app/$exe")"
