@@ -51,6 +51,9 @@
 
   const sheet = document.createElement("style");
   sheet.textContent = __SPLIT_BAR_CSS__ + `
+    app-global-chat #tray-container[data-peach-clearance] {
+      translate: 0 var(--peach-tray-shift) !important;
+    }
     #lower-nav-zone:has(.peach-split-bar) {
       padding-bottom: env(safe-area-inset-bottom) !important;
       background: linear-gradient(90deg, #171717 50%, #0e1c31 50%);
@@ -94,7 +97,39 @@
   let crosshair;
   let toolbar;
 
+  const peopleTray = "app-global-chat #tray-container";
+  let tray;
+  const sizes = new ResizeObserver(schedule);
+  sizes.observe(bar);
+  function resetTray() {
+    tray?.removeAttribute("data-peach-clearance");
+    tray?.style.removeProperty("--peach-tray-shift");
+  }
+  function clearNavigation() {
+    const next = document.querySelector(peopleTray);
+    if (next !== tray) {
+      resetTray();
+      if (tray) sizes.unobserve(tray);
+      tray = next;
+      if (tray) sizes.observe(tray);
+    }
+    if (!tray) return;
+    resetTray();
+    if (!bar.isConnected || bar.hidden || !bar.offsetHeight || !tray.offsetHeight) return;
+    const rect = tray.getBoundingClientRect();
+    const nav = bar.getBoundingClientRect();
+    if (rect.right <= nav.left || rect.left >= nav.right || rect.top >= nav.bottom) return;
+    // Preserve the site's own transforms and only lift the overlapping portion.
+    const overlap = Math.min(rect.bottom - nav.top, rect.top - (visualViewport?.offsetTop || 0));
+    if (overlap <= 0 || getComputedStyle(tray).translate !== "none") return;
+    const scale = rect.height / tray.offsetHeight;
+    if (!(scale > 0)) return;
+    tray.style.setProperty("--peach-tray-shift", -Math.ceil(overlap / scale) + "px");
+    tray.setAttribute("data-peach-clearance", "");
+  }
+
   function setZoom(zoom) {
+    schedule();
     bar.style.setProperty("--peach-inverse-zoom", String(1 / Math.min(1.2, Math.max(0.7, zoom))));
   }
 
@@ -214,6 +249,7 @@
     const keyboard = window.visualViewport;
     bar.hidden = Boolean(document.activeElement?.matches(editable) && keyboard &&
       innerHeight - keyboard.height * keyboard.scale > 100);
+    clearNavigation();
     syncSearch();
   }
 
@@ -223,7 +259,7 @@
 
   function relevant(records) {
     if (oldPath !== location.pathname) return true;
-    const zones = "#lower-nav-zone, app-map-controls";
+    const zones = "#lower-nav-zone, app-map-controls, app-global-chat, #tray-container";
     return records.some(({ target, addedNodes, removedNodes }) => {
       if (bar.contains(target)) return false;
       if (target instanceof Element && target.closest(zones)) return true;
@@ -254,6 +290,10 @@
   } catch (_) {}
 
   document.addEventListener("DOMContentLoaded", schedule);
+  window.addEventListener("resize", schedule);
+  document.addEventListener("transitionend", event => {
+    if (event.target === tray || event.target === toolbar) schedule();
+  });
   window.addEventListener("popstate", schedule);
   window.addEventListener("pageshow", schedule);
   window.visualViewport?.addEventListener("resize", schedule);
