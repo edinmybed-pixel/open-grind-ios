@@ -14,6 +14,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol};
 use objc2::{
 	define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
+use objc2_core_foundation::CGAffineTransform;
 use objc2_foundation::{NSString, NSURL};
 use objc2_ui_kit::{
 	UIAction, UIColor, UIModalPresentationStyle, UIUserInterfaceStyle, UIView,
@@ -107,6 +108,7 @@ struct Page {
 	pending_tab: Cell<Option<SniffiesTab>>,
 	webview: RefCell<Option<Retained<UIView>>>,
 	exit: RefCell<Option<Retained<UIView>>>,
+	page_size: RefCell<Vec<Retained<AnyObject>>>,
 	controller: Retained<AnyObject>,
 	world: Retained<AnyObject>,
 	site_world: Retained<AnyObject>,
@@ -316,7 +318,7 @@ impl PeachSniffies {
 
 	fn zoom(&self, zoom: f64) {
 		if let Some(webview) = &*self.ivars().webview.borrow() {
-			let _: () = unsafe { msg_send![&**webview, setPageZoom: zoom] };
+			resize_page(webview, zoom, &mut self.ivars().page_size.borrow_mut());
 		}
 		self.evaluate_bar(&format!("globalThis.__peachSplitBar?.setZoom({zoom})"));
 	}
@@ -633,8 +635,18 @@ pub(crate) fn close() {
 		screen.borrow().as_ref().map(|screen| screen.controller.clone())
 	});
 	if let Some(controller) = controller {
-		controller.dismissViewControllerAnimated_completion(true, None);
+		controller.dismissViewControllerAnimated_completion(false, None);
 	}
+}
+
+/// Sniffies is a tab of the app, so it appears in place instead of sliding up like a sheet.
+pub(crate) fn is_sniffies_screen(controller: &UIViewController) -> bool {
+	SCREEN.with(|screen| {
+		screen
+			.borrow()
+			.as_ref()
+			.is_some_and(|screen| std::ptr::eq(&*screen.controller, controller))
+	})
 }
 
 /// Pins one edge or size of `view`; `to` is the matching anchor of something else.
@@ -646,31 +658,72 @@ unsafe fn pin(anchor: &AnyObject, to: &AnyObject, gap: f64) {
 	}
 }
 
+/// Browser-style zoom. WKWebView's own page zoom only shrank Sniffies inside a black border, so the
+/// page gets a bigger (or smaller) screen to lay itself out on, scaled to fill the real one.
+fn resize_page(webview: &UIView, zoom: f64, sizes: &mut Vec<Retained<AnyObject>>) {
+	let Some(page_area) = webview.superview() else {
+		return;
+	};
+	unsafe {
+		for size in sizes.drain(..) {
+			let _: () = msg_send![&*size, setActive: false];
+		}
+		let page_width: Retained<AnyObject> = msg_send![webview, widthAnchor];
+		let page_height: Retained<AnyObject> = msg_send![webview, heightAnchor];
+		let width: Retained<AnyObject> = msg_send![&*page_area, widthAnchor];
+		let height: Retained<AnyObject> = msg_send![&*page_area, heightAnchor];
+		for (page, area) in [(page_width, width), (page_height, height)] {
+			let size: Retained<AnyObject> = msg_send![
+				&*page,
+				constraintEqualToAnchor: &*area,
+				multiplier: 1.0 / zoom
+			];
+			let _: () = msg_send![&*size, setActive: true];
+			sizes.push(size);
+		}
+	}
+	webview.setTransform(CGAffineTransform {
+		a: zoom,
+		b: 0.0,
+		c: 0.0,
+		d: zoom,
+		tx: 0.0,
+		ty: 0.0,
+	});
+}
+
 /// Like the Home Screen app: the page starts under the status bar and runs to the bottom edge.
-fn lay_out(view: &UIView, webview: &UIView, exit: &UIView) {
-	view.addSubview(webview);
+fn lay_out(view: &UIView, page_area: &UIView, webview: &UIView, exit: &UIView) {
+	view.addSubview(page_area);
+	page_area.addSubview(webview);
 	view.addSubview(exit);
 	unsafe {
 		let safe: Retained<AnyObject> = msg_send![view, safeAreaLayoutGuide];
 		let safe_top: Retained<AnyObject> = msg_send![&*safe, topAnchor];
 		let safe_left: Retained<AnyObject> = msg_send![&*safe, leadingAnchor];
-		for child in [webview, exit] {
+		for child in [page_area, webview, exit] {
 			let _: () = msg_send![
 				child,
 				setTranslatesAutoresizingMaskIntoConstraints: false
 			];
 		}
-		let top: Retained<AnyObject> = msg_send![webview, topAnchor];
+		let top: Retained<AnyObject> = msg_send![page_area, topAnchor];
 		pin(&top, &safe_top, 0.0);
-		let bottom: Retained<AnyObject> = msg_send![webview, bottomAnchor];
+		let bottom: Retained<AnyObject> = msg_send![page_area, bottomAnchor];
 		let edge: Retained<AnyObject> = msg_send![view, bottomAnchor];
 		pin(&bottom, &edge, 0.0);
-		let left: Retained<AnyObject> = msg_send![webview, leadingAnchor];
+		let left: Retained<AnyObject> = msg_send![page_area, leadingAnchor];
 		let edge: Retained<AnyObject> = msg_send![view, leadingAnchor];
 		pin(&left, &edge, 0.0);
-		let right: Retained<AnyObject> = msg_send![webview, trailingAnchor];
+		let right: Retained<AnyObject> = msg_send![page_area, trailingAnchor];
 		let edge: Retained<AnyObject> = msg_send![view, trailingAnchor];
 		pin(&right, &edge, 0.0);
+		let middle: Retained<AnyObject> = msg_send![webview, centerXAnchor];
+		let edge: Retained<AnyObject> = msg_send![page_area, centerXAnchor];
+		pin(&middle, &edge, 0.0);
+		let middle: Retained<AnyObject> = msg_send![webview, centerYAnchor];
+		let edge: Retained<AnyObject> = msg_send![page_area, centerYAnchor];
+		pin(&middle, &edge, 0.0);
 
 		let top: Retained<AnyObject> = msg_send![exit, topAnchor];
 		pin(&top, &safe_top, EXIT_MARGIN);
@@ -754,6 +807,7 @@ fn build(
 			pending_tab: Cell::new(None),
 			webview: RefCell::new(None),
 			exit: RefCell::new(None),
+			page_size: RefCell::new(Vec::new()),
 			controller: controller.clone(),
 			world: world.clone(),
 			site_world,
@@ -811,7 +865,8 @@ fn build(
 		];
 	}
 	let exit = exit_button(mtm)?;
-	lay_out(&view, &webview, &exit);
+	let page_area = UIView::new(mtm);
+	lay_out(&view, &page_area, &webview, &exit);
 	*delegate.ivars().webview.borrow_mut() = Some(webview.clone());
 	*delegate.ivars().exit.borrow_mut() = Some(exit);
 	delegate.zoom(zoom);
@@ -1027,4 +1082,15 @@ pub async fn peach_sniffies_reload(window: WebviewWindow) -> Result<bool, String
 		let _ = answer.send(page.is_some());
 	}).map_err(|error| error.to_string())?;
 	answered.await.map_err(|_| "Sniffies settings are unavailable".to_owned())
+}
+
+/// A key that arrived by link also reaches a Sniffies screen that is already loaded.
+#[tauri::command]
+pub fn peach_sniffies_pair(window: WebviewWindow, token: String) {
+	let _ = window.run_on_main_thread(move || {
+		if let Some(page) = active_page() {
+			page.store(TOKEN_KEY.to_owned(), Value::String(token));
+			page.reload();
+		}
+	});
 }

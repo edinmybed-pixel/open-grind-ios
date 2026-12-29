@@ -56,6 +56,8 @@ const UTF8: usize = 4;
 const ALERT_SOUND_BADGE: usize = 0b111;
 const LINK_PUSH: &str = "peachapp://push?s=";
 const LINK_CHAT: &str = "peachapp://sniffies";
+const LINK_PAIR: &str = "peachapp://pair?k=";
+const PAIR_EVENT: &str = "peach-pair";
 /// Peach Alerts only runs from the iPhone Home Screen, so its address is always one of Apple's.
 const APPLE_PUSH: &str = "https://web.push.apple.com/";
 const LONGEST_SIGNUP: usize = 4096;
@@ -70,6 +72,8 @@ static CHECKING: AtomicBool = AtomicBool::new(false);
 static DUE: AtomicI64 = AtomicI64::new(0);
 /// A tapped alert waiting for the app to open the Sniffies screen: the profile to show, or empty.
 static WANTED: Mutex<Option<String>> = Mutex::new(None);
+/// The key from a tapped pair link, until the app picks it up.
+static PAIR_KEY: Mutex<Option<String>> = Mutex::new(None);
 /// A push address waiting for his yes. Any app can open a link, so it is never used without asking.
 static OFFERED: Mutex<Option<Value>> = Mutex::new(None);
 
@@ -597,8 +601,23 @@ fn is_profile(id: &str) -> bool {
 	id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// True when the link came from Peach Alerts.
+/// The key from a tapped pair link, once.
+#[tauri::command]
+pub fn peach_pair_key() -> Option<String> {
+	PAIR_KEY.lock().unwrap_or_else(|error| error.into_inner()).take()
+}
+
+/// True when the link is one of Peach's own.
 pub fn opened(url: &str) -> bool {
+	if let Some(key) = url.strip_prefix(LINK_PAIR) {
+		*PAIR_KEY.lock().unwrap_or_else(|error| error.into_inner()) =
+			Some(key.to_owned());
+		if let Some(app) = APP.get() {
+			on_main_thread(app, TAG, |_| close());
+			let _ = app.emit(PAIR_EVENT, ());
+		}
+		return true;
+	}
 	if let Some(packed) = url.strip_prefix(LINK_PUSH) {
 		if let Some(address) = push_address(packed) {
 			*OFFERED.lock().unwrap_or_else(|error| error.into_inner()) =

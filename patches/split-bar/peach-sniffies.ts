@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { writable } from "svelte/store";
 import { toast } from "svelte-sonner";
 
-import { loadPeachSettings } from "#lib/peach-settings.ts";
+import { loadPeachSettings, savePeachSettings } from "#lib/peach-settings.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
 
 const PEACH_SCRIPT = "https://peach-shadow-updates.vercel.app/peach/peach.user.js";
@@ -68,6 +68,39 @@ async function peachToken(): Promise<string | null> {
 		console.error(error);
 		return null;
 	}
+}
+
+/** A tapped pair link connects Peach, for both the Grindr side and the Sniffies side. */
+export function followPairLink(): () => void {
+	if (currentPlatform() !== "ios") return () => {};
+	const id = "peach-pair";
+	const pair = async (key: string, genInstruction: string) => {
+		try {
+			await savePeachSettings(key, genInstruction, true);
+			await invoke("peach_sniffies_pair", { token: key });
+			toast.success("Peach is connected.", { id, duration: 4000 });
+		} catch (error) {
+			toast.error("Couldn't connect Peach: " + String(error), { id, duration: 8000 });
+		}
+	};
+	const open = async () => {
+		const key = await invoke<string | null>("peach_pair_key");
+		if (!key) return;
+		const saved = (await loadPeachSettings()).config;
+		const gen = saved?.genInstruction ?? "";
+		if (!saved || saved.token === key) return pair(key, gen);
+		toast("Replace the Peach key on this phone?", {
+			id,
+			description: "Only say yes if you just tapped your own pair link.",
+			duration: Infinity,
+			action: { label: "Replace", onClick: () => void pair(key, gen) },
+			cancel: { label: "No", onClick: () => {} },
+		});
+	};
+	const failed = (error: unknown) => toast.error("Couldn't connect Peach: " + String(error), { id });
+	const listening = listen("peach-pair", () => void open().catch(failed));
+	void open().catch(failed);
+	return () => void listening.then((stop) => stop()).catch(console.error);
 }
 
 /** A tapped Sniffies alert opens its chat, also when the tap is what started the app. */

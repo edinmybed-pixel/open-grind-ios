@@ -279,6 +279,18 @@ for (const [file,edits] of [[clientPath,[["let sessionToken = \"\";\nlet genInst
   for(const [before,after] of edits) source=replaceOnce(source,before,after);
   fs.writeFileSync(file,source);
 }
+// One tap on this link connects Peach again, so the key itself never has to be found or typed.
+peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/peach/+page.svelte", '    {#if connected}\n        <button', '    {#if connected}\n        <button type="button" onclick={() => void copyPairLink()} disabled={busy} class="rounded-lg border px-4 py-3 disabled:opacity-40">Copy pair link</button>\n        <button');
+peachPatch("src/routes/(protected)/(navbar)/settings/(subpage)/peach/+page.svelte", '    async function disconnect() {', `    async function copyPairLink() {
+        if (!existing) return;
+        failed = false;
+        try {
+            await navigator.clipboard.writeText("peachapp://pair?k=" + existing.token);
+            status = "Pair link copied. Save it somewhere private: tapping it connects Peach.";
+        } catch (e) { failed = true; status = String(e); }
+    }
+
+    async function disconnect() {`);
 console.log("Peach secure settings installed (native keyring + Settings > Peach).");
 
 
@@ -1089,6 +1101,8 @@ console.log("Instant send button installed.");
   fs.copyFileSync(new URL("./peach_native.rs", import.meta.url), path.join(root, "src-tauri/src/peach_native.rs"));
   fs.copyFileSync(new URL("./peach_sniffies_bar.js", import.meta.url), path.join(root, "src-tauri/src/peach_sniffies_bar.js"));
   fs.copyFileSync(new URL("./peach_alerts.rs", import.meta.url), path.join(root, "src-tauri/src/peach_alerts.rs"));
+  // Only the Sniffies screen skips the slide-up; login and photo sheets keep theirs.
+  peachPatch("src-tauri/src/presenting.rs", '\t\t&controller,\n\t\ttrue,\n', '\t\t&controller,\n\t\t!crate::peach_native::is_sniffies_screen(&controller),\n');
   peachPatch("src-tauri/src/lib.rs", 'mod photo;\n', '#[cfg(target_os = "ios")]\nmod peach_alerts;\n#[cfg(target_os = "ios")]\nmod peach_native;\nmod photo;\n');
   peachPatch("src-tauri/src/lib.rs", '            system_gestures::back_swipe::set_back_swipe_armed,\n', `            system_gestures::back_swipe::set_back_swipe_armed,
             #[cfg(target_os = "ios")]
@@ -1107,6 +1121,10 @@ console.log("Instant send button installed.");
             peach_native::peach_sniffies_zoom,
             #[cfg(target_os = "ios")]
             peach_native::peach_sniffies_reload,
+            #[cfg(target_os = "ios")]
+            peach_native::peach_sniffies_pair,
+            #[cfg(target_os = "ios")]
+            peach_alerts::peach_pair_key,
             #[cfg(target_os = "ios")]
             peach_alerts::peach_sniffies_wanted,
             #[cfg(target_os = "ios")]
@@ -1154,8 +1172,8 @@ console.log("Instant send button installed.");
 
   const shellPath = path.join(root, "src/routes/(protected)/+layout.svelte");
   let shell = fs.readFileSync(shellPath, "utf8");
-  shell = replaceOnce(shell, '\timport { startOnlineHeartbeat }', '\timport { followSniffiesAlerts, followSplitBar } from "#lib/peach-sniffies.ts";\n\timport { startOnlineHeartbeat }');
-  shell = replaceOnce(shell, '\t$effect(() => listenForMedia());\n', '\t$effect(() => listenForMedia());\n\t$effect(() => followSplitBar());\n\t$effect(() => followSniffiesAlerts());\n');
+  shell = replaceOnce(shell, '\timport { startOnlineHeartbeat }', '\timport { followPairLink, followSniffiesAlerts, followSplitBar } from "#lib/peach-sniffies.ts";\n\timport { startOnlineHeartbeat }');
+  shell = replaceOnce(shell, '\t$effect(() => listenForMedia());\n', '\t$effect(() => listenForMedia());\n\t$effect(() => followSplitBar());\n\t$effect(() => followSniffiesAlerts());\n\t$effect(() => followPairLink());\n');
   fs.writeFileSync(shellPath, shell);
 
   // 4) Light Stealth: light keyboard and dark status bar text, from the system rather than CSS.
