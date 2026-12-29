@@ -73,6 +73,8 @@
   pointer-events: none;
 }
 
+/* The area under the bar (the home indicator's safe area) is one plain color, so
+   the Sniffies half's navy stops at the bar instead of running to the screen edge. */
 .peach-split-shell {
-  background: linear-gradient(90deg, #171717 50%, #0e1c31 50%);
+  background: #171717;
 }
