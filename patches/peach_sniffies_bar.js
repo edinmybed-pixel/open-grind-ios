@@ -54,6 +54,8 @@
     app-global-chat #tray-container[data-peach-clearance] {
       translate: 0 var(--peach-tray-shift) !important;
     }
+    [data-peach-lift] { translate: 0 var(--peach-lift) !important; }
+    [data-peach-trim] { clip-path: inset(0 0 var(--peach-trim) 0) !important; }
     #lower-nav-zone:has(.peach-split-bar) {
       padding-bottom: env(safe-area-inset-bottom) !important;
       background: linear-gradient(90deg, #171717 50%, #0e1c31 50%);
@@ -126,6 +128,58 @@
     if (!(scale > 0)) return;
     tray.style.setProperty("--peach-tray-shift", -Math.ceil(overlap / scale) + "px");
     tray.setAttribute("data-peach-clearance", "");
+  }
+
+  // Sniffies places some panels (the Cruising Update composer on People) for its own,
+  // shorter bottom bar, so their lower edge lands on top of Peach's taller bar as a
+  // strip. Find what paints over the bar's top edge and lift it clear, or trim it
+  // where it can't move. Panels meant to cover the bar run to the screen's bottom
+  // edge (sheets, photo viewers, dialogs) and are left alone.
+  const raised = new Set();
+  function resetRaised() {
+    for (const el of raised) {
+      el.removeAttribute("data-peach-lift");
+      el.removeAttribute("data-peach-trim");
+      el.style.removeProperty("--peach-lift");
+      el.style.removeProperty("--peach-trim");
+    }
+    raised.clear();
+  }
+  function clearStrips() {
+    resetRaised();
+    if (!bar.isConnected || bar.hidden || !bar.offsetHeight) return;
+    const nav = bar.getBoundingClientRect();
+    if (!(nav.width > 0)) return;
+    const endsInBar = (r) => r.bottom > nav.top + 0.5 && r.bottom < nav.bottom - 1 && r.top < nav.top;
+    const modal = "dialog, [role=dialog], [aria-modal=true], .cdk-overlay-container";
+    const targets = new Set();
+    for (const f of [0.08, 0.3, 0.5, 0.7, 0.92]) {
+      const x = nav.left + nav.width * f;
+      for (const el of document.elementsFromPoint(x, nav.top + 1)) {
+        if (el === bar || bar.contains(el) || el.contains(bar)) break;
+        if (el.closest(modal) || !endsInBar(el.getBoundingClientRect())) continue;
+        let top = el;
+        for (let up = el.parentElement; up && up !== document.body && !up.contains(bar) &&
+          endsInBar(up.getBoundingClientRect()); up = up.parentElement) top = up;
+        targets.add(top);
+      }
+    }
+    for (const el of targets) {
+      const rect = el.getBoundingClientRect();
+      const scale = el.offsetHeight ? rect.height / el.offsetHeight : 1;
+      if (!(scale > 0)) continue;
+      const overlap = rect.bottom - nav.top;
+      const style = getComputedStyle(el);
+      const room = rect.top - (visualViewport?.offsetTop || 0);
+      if (/^(fixed|sticky)$/.test(style.position) && style.translate === "none" && room >= overlap) {
+        el.style.setProperty("--peach-lift", -Math.ceil(overlap / scale) + "px");
+        el.setAttribute("data-peach-lift", "");
+      } else {
+        el.style.setProperty("--peach-trim", Math.ceil(overlap / scale) + "px");
+        el.setAttribute("data-peach-trim", "");
+      }
+      raised.add(el);
+    }
   }
 
   function setZoom(zoom) {
@@ -250,6 +304,7 @@
     bar.hidden = Boolean(document.activeElement?.matches(editable) && keyboard &&
       innerHeight - keyboard.height * keyboard.scale > 100);
     clearNavigation();
+    clearStrips();
     syncSearch();
   }
 
