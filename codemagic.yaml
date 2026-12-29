@@ -177,7 +177,8 @@ workflows:
           nix run .#build-ios
           echo "build took $(( ($(date +%s) - start) / 60 )) min"
 
-      - name: Inspect IPA
+      # Inspection is split into small steps so the GitHub check names the one that failed.
+      - name: Inspect IPA - find the IPA
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR/open-grind"
@@ -188,20 +189,35 @@ workflows:
             ls -la src-tauri/target/release/artifacts || true
             exit 1
           fi
-          ipa="${ipas[0]}"
+          ipa="$PWD/${ipas[0]}"
           out="$CM_BUILD_DIR/out"
           mkdir -p "$out"
           cp "$ipa" "$out/Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
           check="$(mktemp -d)"
           unzip -q "$ipa" -d "$check"
           app=$(find "$check/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
-          exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
-          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "$PEACH_SHORT_VERSION"
-          test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$PEACH_BUILD_CODE"
-          test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = "Peach"
-          test -s "$app/Assets.car"
+          test -n "$app"
+          echo "IPA_PATH=$ipa" >> "$CM_ENV"
+          echo "IPA_APP=$app" >> "$CM_ENV"
+
+      - name: Inspect IPA - version and name
+        script: |
+          set -euo pipefail
+          plist="$IPA_APP/Info.plist"
+          short=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
+          code=$(plutil -extract CFBundleVersion raw -o - "$plist")
+          name=$(plutil -extract CFBundleDisplayName raw -o - "$plist" || true)
+          echo "version $short ($code), want $PEACH_SHORT_VERSION ($PEACH_BUILD_CODE); name $name"
+          test "$short" = "$PEACH_SHORT_VERSION"
+          test "$code" = "$PEACH_BUILD_CODE"
+          test "$name" = "Peach"
+          test -s "$IPA_APP/Assets.car"
+
+      - name: Inspect IPA - iPhone and iPad support
+        script: |
+          set -euo pipefail
           # The finished IPA must be genuinely universal, not an iPhone compatibility app.
-          python3 - "$app/Info.plist" <<'PY'
+          python3 - "$IPA_APP/Info.plist" <<'PY'
           import plistlib, sys
           with open(sys.argv[1], "rb") as f: info = plistlib.load(f)
           assert set(info.get("UIDeviceFamily", [])) == {1, 2}, info.get("UIDeviceFamily")
@@ -209,20 +225,30 @@ workflows:
           assert not info.get("UIRequiresFullScreen", False)
           print("Verified native iPhone and iPad support in packaged IPA")
           PY
+
+      - name: Inspect IPA - Peach UI is in the app
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/open-grind"
+          out="$CM_BUILD_DIR/out"
           # Fail the build rather than deliver an IPA without the Peach UI.
-          grep -R -lF 'peach-composer-trigger' build > "$out/peach-bundle-proof.txt"
-          test -s "$out/peach-bundle-proof.txt"
-          grep -R -lF "open-peach-composer-row" build >> "$out/peach-bundle-proof.txt"
-          grep -R -lF "peach.appearance.skin.v1" build >> "$out/peach-bundle-proof.txt"
-          grep -R -lF "open-peach-sparkle" build >> "$out/peach-bundle-proof.txt"
+          : > "$out/peach-bundle-proof.txt"
+          for marker in peach-composer-trigger open-peach-composer-row peach.appearance.skin.v1 open-peach-sparkle; do
+            grep -R -lF "$marker" build >> "$out/peach-bundle-proof.txt" || { echo "missing marker: $marker" >&2; exit 1; }
+          done
           echo "Peach composer marker verified in compiled frontend"
 
+      - name: Inspect IPA - binary and signature
+        script: |
+          set -euo pipefail
+          app="$IPA_APP"
+          exe=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
           {
             echo "IPA: Peach-v${PEACH_SHORT_VERSION}-build${PEACH_BUILD_CODE}.ipa"
             echo "display name: $(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")"
             echo "upstream: $UPSTREAM_SHA"
-            echo "size: $(stat -f %z "$ipa") bytes"
-            echo "sha256: $(shasum -a 256 "$ipa" | cut -d' ' -f1)"
+            echo "size: $(stat -f %z "$IPA_PATH") bytes"
+            echo "sha256: $(shasum -a 256 "$IPA_PATH" | cut -d' ' -f1)"
             echo "bundle id: $(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")"
             echo "version: $(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist") ($(plutil -extract CFBundleVersion raw -o - "$app/Info.plist"))"
             echo "min iOS: $(plutil -extract MinimumOSVersion raw -o - "$app/Info.plist")"
@@ -232,10 +258,11 @@ workflows:
             echo "archs: $(lipo -archs "$app/$exe")"
             echo "mach-o platform:"; otool -l "$app/$exe" | grep -A4 LC_BUILD_VERSION | head -5
             echo "signature:"; codesign -dv "$app" 2>&1 | grep -E 'Identifier|Format|Signature|TeamIdentifier' || true
-          } | tee "$out/inspection.txt"
+          } | tee "$CM_BUILD_DIR/out/inspection.txt"
           lipo -archs "$app/$exe" | grep -qw arm64
           otool -l "$app/$exe" | grep -A4 LC_BUILD_VERSION | grep -qE 'platform (2|IOS)\b'
           codesign --verify --deep --strict "$app"
+
     artifacts:
       - out/*.ipa
       - out/inspection.txt
