@@ -58,6 +58,8 @@ const LINK_PUSH: &str = "peachapp://push?s=";
 const LINK_CHAT: &str = "peachapp://sniffies";
 const LINK_PAIR: &str = "peachapp://pair?k=";
 const PAIR_EVENT: &str = "peach-pair";
+const NEW_EVENT: &str = "peach-sniffies-new";
+const LONGEST_CURSOR: usize = 512;
 /// Peach Alerts only runs from the iPhone Home Screen, so its address is always one of Apple's.
 const APPLE_PUSH: &str = "https://web.push.apple.com/";
 const LONGEST_SIGNUP: usize = 4096;
@@ -92,6 +94,8 @@ struct State {
 	push_signed_up: i64,
 	/// When he last tapped an alert that came through it.
 	push_tapped: i64,
+	/// Decoy contacts are on: an alert says a message came and nothing else.
+	plain: bool,
 }
 
 struct Alert {
@@ -291,6 +295,7 @@ async fn look(state: State) {
 	if alerts.is_empty() {
 		return;
 	}
+	let _ = app.emit(NEW_EVENT, ());
 	let chats: Vec<(String, String)> = alerts
 		.iter()
 		.filter(|alert| !alert.words.is_empty())
@@ -300,7 +305,13 @@ async fn look(state: State) {
 	if now_ms() - state.push_tapped <= PUSH_TRUSTED_MS {
 		return;
 	}
-	if alerts.len() <= MOST_ALERTS {
+	// Read again: he may have switched it while Sniffies was answering.
+	if read().plain {
+		for alert in &mut alerts {
+			"New message".clone_into(&mut alert.title);
+			alert.text.clear();
+		}
+	} else if alerts.len() <= MOST_ALERTS {
 		for alert in &mut alerts {
 			let (Some(profile), Some(photo)) = (&alert.profile, &alert.photo)
 			else {
@@ -495,8 +506,12 @@ fn announce(alerts: &[Alert]) {
 			.collect();
 		post(
 			"many",
-			&format!("{} guys messaged you", alerts.len()),
-			&lines.join("\n"),
+			&if lines.iter().all(|line| line.is_empty()) {
+				format!("{} new messages", alerts.len())
+			} else {
+				format!("{} guys messaged you", alerts.len())
+			},
+			lines.join("\n").trim(),
 			None,
 		);
 		return;
@@ -796,6 +811,64 @@ async fn ask_sniffies(app: &AppHandle, state: &State) -> Option<String> {
 	);
 	on_main_thread(app, TAG, move |_| fetch(&url, &cookies, None, sender));
 	receiver.await.ok()?.ok()
+}
+
+/// Something from Sniffies for the app's own inbox. "login" when the Sniffies tab isn't signed in.
+async fn get(app: &AppHandle, path: &str) -> Result<String, String> {
+	let host = read().host;
+	if host.is_empty() {
+		return Err("login".into());
+	}
+	let cookies = cookies_for(app, &host).await.ok_or("login")?;
+	let (sender, receiver) = oneshot::channel();
+	let url = format!("https://{host}{path}");
+	on_main_thread(app, TAG, move |_| fetch(&url, &cookies, None, sender));
+	match receiver.await {
+		Ok(Ok(answer)) => Ok(answer),
+		Ok(Err(401 | 403)) => Err("login".into()),
+		Ok(Err(status)) => Err(format!("Sniffies answered {status}")),
+		Err(_) => Err("Couldn't reach Sniffies".into()),
+	}
+}
+
+/// Every Sniffies chat, the same list its own site loads first.
+#[tauri::command]
+pub async fn peach_sniffies_inbox(app: AppHandle) -> Result<String, String> {
+	get(&app, "/api/v2/post-authentication/chat-data").await
+}
+
+/// One page of the pics one man sent.
+#[tauri::command]
+pub async fn peach_sniffies_shared(
+	app: AppHandle,
+	profile: String,
+	cursor: Option<String>,
+) -> Result<String, String> {
+	if !is_profile(&profile) {
+		return Err("Not a Sniffies profile".into());
+	}
+	let mut path = format!("/api/v2/inbox/shared-media?userIdTo={profile}");
+	if let Some(cursor) = cursor {
+		if cursor.len() > LONGEST_CURSOR {
+			return Err("Not a Sniffies page".into());
+		}
+		path.push_str("&cursor=");
+		for byte in cursor.bytes() {
+			if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+				path.push(char::from(byte));
+			} else {
+				path.push_str(&format!("%{byte:02X}"));
+			}
+		}
+	}
+	get(&app, &path).await
+}
+
+#[tauri::command]
+pub fn peach_plain_alerts(on: bool) {
+	if read().plain != on {
+		change(|state| state.plain = on);
+	}
 }
 
 async fn cookies_for(app: &AppHandle, host: &str) -> Option<String> {

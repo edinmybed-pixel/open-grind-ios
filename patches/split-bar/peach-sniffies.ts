@@ -169,3 +169,16 @@ export async function openSniffies(tab: SniffiesTab): Promise<void> {
 		toast.error("Couldn't open Sniffies: " + String(error), { id: "peach-sniffies" });
 	}
 }
+
+/** One man's chat, from the mixed inbox. */
+export async function openSniffiesChat(profile: string): Promise<void> {
+	if (currentPlatform() !== "ios") return;
+	const request = ++navigation;
+	try {
+		await showSniffies();
+		if (request === navigation) await invoke("peach_sniffies_chat", { profile });
+	} catch (error) {
+		console.error(error);
+		toast.error("Couldn't open that chat: " + String(error), { id: "peach-sniffies" });
+	}
+}

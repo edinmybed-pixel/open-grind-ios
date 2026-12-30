@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { installSplitBar } from "./split-bar/install.mjs";
 import { installNeedsReply } from "./needs-reply/install.mjs";
+import { installMixedInbox } from "./mixed-inbox/install.mjs";
 import { installUniversalIPad } from "./install-ipad.mjs";
 const root = path.resolve(process.argv[2] || ".");
 const dir = path.join(root, "src/routes/(protected)/chat/[conversationId]/message-composer");
@@ -1242,6 +1243,9 @@ console.log("Peach sends albums when he asks for nudes.");
 
 installNeedsReply(root);
 console.log("Peach Needs Reply inbox filter installed.");
+
+installMixedInbox(root, replaceOnce, peachSettingsDir);
+console.log("Sniffies and Grindr share one inbox, with optional decoy contacts.");
 
 // Photos in a chat: one viewer for the whole chat, so he can swipe between them like an album. Upstream gives
 // every photo its own one-photo viewer. Expiring photos stay out: opening one spends a view.
