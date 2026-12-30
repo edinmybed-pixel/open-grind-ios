@@ -11,6 +11,8 @@
 	import type { SniffiesRow } from "#lib/peach-sniffies-rows.ts";
 	import PeachDecoyAvatar from "#lib/components/peach/PeachDecoyAvatar.svelte";
 	import { SvelteSet } from "svelte/reactivity";
+	import PeachRowState from "#lib/components/peach/PeachRowState.svelte";
+	import { sniffiesState } from "#lib/peach-row-state.ts";
 
 	let { row, dimmed = false }: { row: SniffiesRow; dimmed?: boolean } = $props();
 
@@ -25,6 +27,7 @@
 	});
 	const title = $derived(decoys.on ? decoys.name(key) : [row.age, row.position].filter((fact) => fact !== null).join(" · ") || row.name || "Sniffies chat");
 	// A photo that won't load gives way to his next one, then to the silhouette, never a broken box.
+	const state = $derived(sniffiesState(row));
 	const broken = new SvelteSet<string>();
 	const photo = $derived(row.photos.find((url) => !broken.has(url)) ?? null);
 
@@ -51,7 +54,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div role="row" tabindex="-1" class:opacity-40={dimmed} onclickcapture={(event) => { if (!(event.target as Element).closest("[data-slot=peach-decoy-avatar]")) open(event); }}>
+<div role="row" tabindex="-1" data-peach-state={state ?? undefined} class:opacity-40={dimmed} onclickcapture={(event) => { if (!(event.target as Element).closest("[data-slot=peach-decoy-avatar]")) open(event); }}>
 	<ProfileItem
 		avatar={{ mediaHash: null, custom: face }}
 		title={{ value: title, badge: decoys.on ? undefined : badge }}
@@ -65,6 +68,7 @@
 		{#snippet actions()}
 			<Item.Actions class="flex min-w-0 flex-col items-end gap-1">
 				<span class="truncate text-right font-medium text-muted-foreground"><RelativeTimeDynamic date={row.at} /></span>
+				<PeachRowState {state} />
 			</Item.Actions>
 		{/snippet}
 	</ProfileItem>

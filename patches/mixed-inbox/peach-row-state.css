@@ -1,0 +1,34 @@
+/* A thin colored edge on each inbox row: blue unread, amber your turn, green seen, gray sent. */
+[data-peach-state] {
+  position: relative;
+}
+[data-peach-state]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 1px;
+  top: 18%;
+  bottom: 18%;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--peach-state-color, transparent);
+  pointer-events: none;
+  z-index: 1;
+  transition: background-color 160ms ease;
+}
+[data-peach-state="unread"] { --peach-state-color: #3b82f6; }
+[data-peach-state="turn"] { --peach-state-color: #f59e0b; }
+[data-peach-state="seen"] { --peach-state-color: rgb(16 185 129 / 0.6); }
+[data-peach-state="sent"] { --peach-state-color: rgb(148 163 184 / 0.4); }
+
+.peach-row-pill {
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.peach-row-pill[data-peach-pill="turn"] { background: rgb(245 158 11 / 0.16); color: #fbbf24; }
+.peach-row-pill[data-peach-pill="seen"] { background: rgb(16 185 129 / 0.14); color: #34d399; }
+.peach-row-pill[data-peach-pill="sent"] { background: rgb(148 163 184 / 0.12); color: #94a3b8; }

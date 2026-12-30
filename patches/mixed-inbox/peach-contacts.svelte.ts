@@ -5,6 +5,7 @@ import { SvelteMap } from "svelte/reactivity";
 import { getConversationMessages } from "#lib/api/messaging/messages.ts";
 import { getProfile } from "#lib/api/users/profiles.ts";
 import type { ConversationsState } from "#lib/chat/conversations-state.svelte.ts";
+import type { ReplyResult } from "#lib/peach-needs-reply.ts";
 import { DECOY_COLORS, decoyHash, pickDecoy } from "#lib/peach-decoy-names.ts";
 import {
 	isBare,
@@ -265,6 +266,12 @@ class SniffiesInbox {
 	}
 }
 
+/** Who wrote last in each Grindr chat, from the Needs Reply check, so every row can show it. */
+class ReplyChecks {
+	results = $state.raw<ReadonlyMap<string, ReplyResult>>(new Map());
+}
+
+export const replyChecks = new ReplyChecks();
 export const contacts = new Contacts();
 export const decoys = new Decoys();
 export const sniffiesInbox = new SniffiesInbox();
