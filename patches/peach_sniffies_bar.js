@@ -161,7 +161,10 @@
         let top = el;
         for (let up = el.parentElement; up && up !== document.body && !up.contains(bar) &&
           endsInBar(up.getBoundingClientRect()); up = up.parentElement) top = up;
-        targets.add(top);
+        // An open chat covers the bar, and its text box also ends down here. Only a
+        // strip with the bar showing right below it is in the way.
+        const below = (top.getBoundingClientRect().bottom + nav.bottom) / 2;
+        if (bar.contains(document.elementFromPoint(x, below))) targets.add(top);
       }
     }
     for (const el of targets) {
