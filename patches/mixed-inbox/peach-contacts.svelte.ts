@@ -6,7 +6,15 @@ import { getConversationMessages } from "#lib/api/messaging/messages.ts";
 import { getProfile } from "#lib/api/users/profiles.ts";
 import type { ConversationsState } from "#lib/chat/conversations-state.svelte.ts";
 import { DECOY_COLORS, decoyHash, pickDecoy } from "#lib/peach-decoy-names.ts";
-import { sharedPhotos, sniffiesRows, type SniffiesRow } from "#lib/peach-sniffies-rows.ts";
+import {
+	isBare,
+	profileBasics,
+	sharedPhotos,
+	sniffiesRows,
+	withBasics,
+	type SniffiesBasics,
+	type SniffiesRow,
+} from "#lib/peach-sniffies-rows.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
 import { profileMediaUrl, proxyMediaUrl } from "#lib/util/media.ts";
 
@@ -15,6 +23,11 @@ const NAMES_KEY = "peach_decoy_names_v1";
 const FRESH_MS = 60_000;
 const AGAIN_MS = 3_000;
 const MOST_PAGES = 5;
+const KNOWN_KEY = "peach_sniffies_known_v1";
+/** Same three hours Peach keeps a distance. */
+const KNOWN_MS = 3 * 60 * 60 * 1000;
+/** Profile lookups per inbox load, one at a time, so Sniffies isn't asked for everyone at once. */
+const MOST_LOOKUPS = 12;
 
 export type Photo = { thumb: string; full: string };
 export type Contact = {
@@ -151,8 +164,24 @@ export async function sentPhotos(who: Contact, from: string | null): Promise<{ s
 	return { sent, next };
 }
 
+type Known = SniffiesBasics & { at: number };
+
+/** Age, position, name and photo addresses for guys Sniffies' chat list sent bare. Nothing else is kept. */
+function knownProfiles(): Map<string, Known> {
+	const now = Date.now();
+	return new Map(
+		Object.entries(stored<Record<string, Known>>(KNOWN_KEY, {})).filter(
+			([, known]) => typeof known?.at === "number" && now - known.at < KNOWN_MS && Array.isArray(known.photos),
+		),
+	);
+}
+
 class SniffiesInbox {
 	rows = $state.raw<SniffiesRow[]>([]);
+	#known = knownProfiles();
+	/** Asked this session and Sniffies didn't answer, so not again until the app restarts. */
+	#tried = new Set<string>();
+	#looking = false;
 	/** "login": the Sniffies tab isn't signed in. "failed": it didn't answer, so the last rows stay up. */
 	status = $state<"idle" | "ok" | "login" | "failed">("idle");
 	#loading: Promise<void> | null = null;
@@ -170,12 +199,47 @@ class SniffiesInbox {
 	}
 	async #read(): Promise<void> {
 		try {
-			this.rows = sniffiesRows(JSON.parse(await invoke<string>("peach_sniffies_inbox")));
+			this.rows = this.#fill(sniffiesRows(JSON.parse(await invoke<string>("peach_sniffies_inbox"))));
 			this.status = "ok";
+			void this.#lookUp();
 		} catch (error) {
 			this.status = String(error) === "login" ? "login" : "failed";
 			if (this.status === "login") this.rows = [];
 			else console.error(error);
+		}
+	}
+	#fill(rows: SniffiesRow[]): SniffiesRow[] {
+		return rows.map((row) => withBasics(row, this.#known.get(row.profileId)));
+	}
+	/** Rows still bare get his profile, a few per load, kept for three hours. */
+	async #lookUp(): Promise<void> {
+		if (this.#looking) return;
+		this.#looking = true;
+		try {
+			const wanted = this.rows
+				.filter((row) => isBare(row) && !this.#known.has(row.profileId) && !this.#tried.has(row.profileId))
+				.slice(0, MOST_LOOKUPS)
+				.map((row) => row.profileId);
+			for (const profile of wanted) {
+				this.#tried.add(profile);
+				let basics: SniffiesBasics | null;
+				try {
+					basics = profileBasics(profile, JSON.parse(await invoke<string>("peach_sniffies_profile", { profile })));
+				} catch (error) {
+					if (String(error) === "login") {
+						this.#tried.delete(profile);
+						break;
+					}
+					console.error(error);
+					continue;
+				}
+				// Even an empty answer is kept, so a guy with nothing on his profile isn't asked for again.
+				this.#known.set(profile, { age: null, position: null, name: null, photos: [], ...basics, at: Date.now() });
+				store(KNOWN_KEY, Object.fromEntries(this.#known));
+				this.rows = this.#fill(this.rows);
+			}
+		} finally {
+			this.#looking = false;
 		}
 	}
 	/** He opened it, so the dot goes now instead of on the next load. */

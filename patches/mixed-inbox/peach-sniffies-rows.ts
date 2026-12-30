@@ -10,11 +10,16 @@ export type SniffiesRow = {
 	pinned: boolean;
 	age: number | null;
 	position: string | null;
+	/** His Sniffies name, if he set one. Shown only when age and position are missing. */
+	name: string | null;
 	miles: number | null;
 	/** His profile photos, main one first, then the last pic he sent if that is the newest message. */
 	photos: string[];
 	lastPic: string | null;
 };
+
+/** What a row shows about him: never his stats beyond these, and never his health or kinks. */
+export type SniffiesBasics = Pick<SniffiesRow, "age" | "position" | "name" | "photos">;
 
 const PROFILE_PHOTOS = "https://profile.sniffiesassets.com/";
 const CHAT_PHOTOS = "https://chat.sniffiesassets.com/";
@@ -32,7 +37,7 @@ export const isSniffiesProfile = (id: unknown): id is string =>
 	typeof id === "string" && /^[a-f0-9]{24}$/i.test(id);
 const idOf = (value: unknown): string => {
 	const id = typeof value === "string" ? value : at(value, "_id");
-	return isSniffiesProfile(id) ? id : "";
+	return isSniffiesProfile(id) ? id.toLowerCase() : "";
 };
 const isFile = (value: string) => /^[A-Za-z0-9._-]{1,200}$/.test(value);
 
@@ -43,13 +48,74 @@ export function chatPhotoUrl(profileId: string, file: unknown): string | null {
 		: null;
 }
 
+/** His own photo file. Sniffies sends a bare name, his id and the name, or the whole address. */
+function profileFile(profileId: string, path: string): string {
+	const own = `${PROFILE_PHOTOS}${profileId.toLowerCase()}/`;
+	const rest = path.toLowerCase().startsWith(own)
+		? path.slice(own.length)
+		: path.toLowerCase().startsWith(profileId.toLowerCase() + "/")
+			? path.slice(profileId.length + 1)
+			: path;
+	return isFile(rest) ? rest : "";
+}
+
 export function profilePhotoUrls(profileId: string, images: unknown): string[] {
 	if (!isSniffiesProfile(profileId)) return [];
-	const photos = list(images).filter((photo) => isFile(text(at(photo, "path"))));
-	const main = photos.findIndex((photo) => at(photo, "isPrimary") === true);
-	if (main > 0) photos.unshift(...photos.splice(main, 1));
-	return [...new Set(photos.map((photo) => `${PROFILE_PHOTOS}${profileId}/${text(at(photo, "path"))}`))];
+	const id = profileId.toLowerCase();
+	// Main photo first, but a safe one ahead of one Sniffies marked otherwise, the same pick as the alerts.
+	const rank = (photo: unknown) =>
+		(text(at(photo, "classification")) && text(at(photo, "classification")) !== "SFW" ? 2 : 0) +
+		(at(photo, "isPrimary") === true ? 0 : 1);
+	const photos = list(images)
+		.map((photo, order) => ({ file: profileFile(id, text(at(photo, "path"))), rank: rank(photo), order }))
+		.filter((photo) => photo.file)
+		.sort((a, b) => a.rank - b.rank || a.order - b.order);
+	return [...new Set(photos.map((photo) => `${PROFILE_PHOTOS}${id}/${photo.file}`))];
 }
+
+/** Age, position, name and photos from one person record, or nothing that isn't plainly there. */
+export function sniffiesBasics(profileId: string, person: unknown): SniffiesBasics {
+	const profile = isObject(at(person, "data", "profile")) ? at(person, "data", "profile") : at(person, "profile");
+	const age = Number(at(profile, "extended", "stats", "age"));
+	const name = [at(person, "displayName"), at(profile, "displayName"), at(profile, "name"), at(person, "name")]
+		.map(text)
+		.find(Boolean);
+	return {
+		age: Number.isInteger(age) && age >= 18 && age < 100 ? age : null,
+		position: text(at(profile, "extended", "sexuality", "attitude")).toLowerCase() || null,
+		name: name ? name.slice(0, 40) : null,
+		photos: profilePhotoUrls(profileId, at(profile, "images")),
+	};
+}
+
+/** What /api/user/full says about him, or null when it carries no profile of his. */
+export function profileBasics(profileId: string, answer: unknown): SniffiesBasics | null {
+	if (!isSniffiesProfile(profileId)) return null;
+	const id = profileId.toLowerCase();
+	const records = [at(answer, "data"), answer, at(answer, "user"), at(answer, "data", "user")].filter(isObject);
+	const his = records.filter((record) => {
+		// Any id it carries, at either level, has to be his.
+		const ids = [record, at(record, "userId"), at(record, "data"), at(record, "data", "userId")].map(idOf).filter(Boolean);
+		return ids.every((own) => own === id) && (isObject(at(record, "data", "profile")) || isObject(at(record, "profile")));
+	});
+	return his.length > 0 ? sniffiesBasics(id, his[0]) : null;
+}
+
+/** Fills only what the row is missing. */
+export function withBasics(row: SniffiesRow, basics: SniffiesBasics | undefined): SniffiesRow {
+	if (!basics) return row;
+	return {
+		...row,
+		age: row.age ?? basics.age,
+		position: row.position ?? basics.position,
+		name: row.name ?? basics.name,
+		photos: row.photos.length > 0 ? row.photos : basics.photos,
+	};
+}
+
+/** A row Sniffies sent bare, worth one profile lookup. */
+export const isBare = (row: SniffiesRow) =>
+	row.age === null && row.position === null && row.name === null && row.photos.length === 0;
 
 function peopleIn(answer: unknown): Map<string, unknown> {
 	const people = new Map<string, unknown>();
@@ -59,9 +125,10 @@ function peopleIn(answer: unknown): Map<string, unknown> {
 			at(base, "partialUsers"),
 			at(base, "conversationData", "partialUsers"),
 		])
-			for (const person of Array.isArray(found) ? found : Object.values(isObject(found) ? found : {})) {
-				const id = idOf(person);
-				if (id) people.set(id, person);
+			// Sniffies' chat-data usually keys the people by id and leaves _id out of each one.
+			for (const [key, person] of Array.isArray(found) ? found.map((one) => ["", one] as const) : Object.entries(isObject(found) ? found : {})) {
+				const id = idOf(person) || idOf(key);
+				if (id && isObject(person)) people.set(id, person);
 			}
 	return people;
 }
@@ -117,8 +184,6 @@ export function sniffiesRows(answer: unknown): SniffiesRow[] {
 		if (!us || others.length !== 1) continue;
 		const profileId = others[0]!;
 		const him = people.get(profileId);
-		const profile = at(him, "data", "profile");
-		const age = Number(at(profile, "extended", "stats", "age"));
 		const miles = at(him, "distance");
 		const unread = Number(at(conversation, "unreadCount"));
 		const mine = idOf(at(last, "author")) === us;
@@ -133,10 +198,8 @@ export function sniffiesRows(answer: unknown): SniffiesRow[] {
 			mine,
 			words: describe(last),
 			pinned: pinned.has(conversationId),
-			age: Number.isInteger(age) && age >= 18 && age < 100 ? age : null,
-			position: text(at(profile, "extended", "sexuality", "attitude")).toLowerCase() || null,
+			...sniffiesBasics(profileId, him),
 			miles: typeof miles === "number" && miles >= 0 && miles < 13_000 ? miles : null,
-			photos: profilePhotoUrls(profileId, at(profile, "images")),
 			lastPic: mine || vanishes ? null : chatPhotoUrl(profileId, pic),
 		});
 	}
