@@ -58,7 +58,7 @@
     [data-peach-trim] { clip-path: inset(0 0 var(--peach-trim) 0) !important; }
     #lower-nav-zone:has(.peach-split-bar) {
       padding-bottom: env(safe-area-inset-bottom) !important;
-      background: #171717;
+      background: #0b0d12;
     }
     #lower-nav-zone .nav.bottom:has(> .peach-split-bar) {
       display: block !important;

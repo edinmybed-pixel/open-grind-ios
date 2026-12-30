@@ -8,9 +8,11 @@
     var(--peach-grindr-tab-width) var(--peach-right-now-width)
     repeat(2, var(--peach-grindr-tab-width)) repeat(4, minmax(0, 1fr));
   width: 100%;
-  color: #ffc600;
-  background: linear-gradient(90deg, #171717 50%, #0e1c31 50%);
-  border-block-start: 1px solid #344057;
+  /* One dark surface for both apps. Tabs stay neutral and only the open one takes its app's color. */
+  --peach-tab-accent: #fbbf24;
+  color: #8e95a5;
+  background: #0b0d12;
+  border-block-start: 1px solid rgb(255 255 255 / 0.08);
   font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   direction: ltr;
 }
@@ -31,6 +33,7 @@
   color: inherit;
   background: transparent;
   text-decoration: none;
+  transition: color 160ms ease, background-color 160ms ease;
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
@@ -38,16 +41,17 @@
 }
 
 .peach-split-bar > .peach-split-tab.peach-split-blue {
-  color: #7cc0ff;
+  --peach-tab-accent: #38bdf8;
 }
 
 .peach-split-bar > .peach-split-tab.peach-split-divider {
-  border-inline-start: 1px solid #344057;
+  border-inline-start: 1px solid rgb(255 255 255 / 0.08);
 }
 
 .peach-split-bar > .peach-split-tab[aria-current="page"] {
-  background: color-mix(in srgb, currentColor 14%, transparent);
-  box-shadow: inset 0 -2px currentColor;
+  color: var(--peach-tab-accent);
+  background: color-mix(in srgb, var(--peach-tab-accent) 10%, transparent);
+  box-shadow: inset 0 2px var(--peach-tab-accent);
 }
 
 .peach-split-bar > .peach-split-tab svg {
@@ -69,12 +73,11 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--peach-tab-accent);
   pointer-events: none;
 }
 
-/* The area under the bar (the home indicator's safe area) is one plain color, so
-   the Sniffies half's navy stops at the bar instead of running to the screen edge. */
+/* The area under the bar (the home indicator's safe area) matches the bar. */
 .peach-split-shell {
-  background: #171717;
+  background: #0b0d12;
 }

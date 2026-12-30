@@ -12,8 +12,8 @@ export function installMixedInbox(root, replaceOnce, settingsDir) {
   };
   const chat = "src/routes/(protected)/chat/";
   fs.mkdirSync(at("src/lib/components/peach"), { recursive: true });
-  for (const name of ["peach-sniffies-rows.ts", "peach-decoy-names.ts", "peach-contacts.svelte.ts"]) fs.copyFileSync(from(name), at("src/lib/" + name));
-  for (const name of ["PeachDecoyAvatar.svelte", "PeachContactScreens.svelte"]) fs.copyFileSync(from(name), at("src/lib/components/peach/" + name));
+  for (const name of ["peach-sniffies-rows.ts", "peach-decoy-names.ts", "peach-contacts.svelte.ts", "peach-row-state.ts", "peach-row-state.css"]) fs.copyFileSync(from(name), at("src/lib/" + name));
+  for (const name of ["PeachDecoyAvatar.svelte", "PeachContactScreens.svelte", "PeachRowState.svelte"]) fs.copyFileSync(from(name), at("src/lib/components/peach/" + name));
   fs.copyFileSync(from("SniffiesConversation.svelte"), at(chat + "SniffiesConversation.svelte"));
   fs.copyFileSync(from("PeachDecoySetting.svelte"), path.join(settingsDir, "PeachDecoySetting.svelte"));
 
@@ -81,7 +81,24 @@ export function installMixedInbox(root, replaceOnce, settingsDir) {
 `],
     ["\t\t\toverlay: isSelected ? selectedOverlay : undefined,\n", "\t\t\toverlay: isSelected ? selectedOverlay : undefined,\n\t\t\tcustom: who ? decoyFace : undefined,\n"],
     ["title={{ value: conversation.data.name, badge: titleBadges }}", "title={{ value: who ? decoys.name(who.key) : conversation.data.name, badge: who ? undefined : titleBadges }}"],
-    ['\t\t\t\t{#if draft !== ""}\n', '\t\t\t\t{#if who}\n\t\t\t\t\t<span class="font-normal text-muted-foreground italic">({who.info ? `G · ${who.info}` : "G"})</span>\n\t\t\t\t{:else if draft !== ""}\n']);
+    ['\t\t\t\t{#if draft !== ""}\n', '\t\t\t\t{#if who}\n\t\t\t\t\t<span class="font-normal text-muted-foreground italic">({who.info ? `G · ${who.info}` : "G"})</span>\n\t\t\t\t{:else if draft !== ""}\n'],
+    // Where the chat stands: colored edge, a small label, and "You:" when you wrote last.
+    ['\timport ProfileItem from "#lib/components/profile/ProfileItem.svelte";', '\timport PeachRowState from "#lib/components/peach/PeachRowState.svelte";\n\timport { replyChecks } from "#lib/peach-contacts.svelte.ts";\n\timport { grindrState } from "#lib/peach-row-state.ts";\n\timport ProfileItem from "#lib/components/profile/ProfileItem.svelte";'],
+    ["\tconst isSelected = $derived(selection?.has(conversationId) ?? false);\n", `\tconst isSelected = $derived(selection?.has(conversationId) ?? false);
+	const peachState = $derived(grindrState({
+		id: conversationId,
+		unread: conversation.data.unreadCount,
+		activity: conversation.data.lastActivityTimestamp,
+		participants: conversation.data.participants.map((one) => one.profileId),
+		ourProfileId: conversations.ourProfileId,
+		checked: replyChecks.results.get(conversationId),
+		cached: conversations.getCachedConversation(conversationId),
+	}));
+`],
+    ['<div role="row">\n\t\t{@render row()}', '<div role="row" data-peach-state={peachState ?? undefined}>\n\t\t{@render row()}'],
+    ['role="row"\n\t\t\tclass="rounded-2xl"', 'role="row"\n\t\t\tdata-peach-state={peachState ?? undefined}\n\t\t\tclass="rounded-2xl"'],
+    ['\t\t\t\t{#if conversation.data.unreadCount > 0}\n\t\t\t\t\t<Badge', '\t\t\t\t<PeachRowState state={peachState} />\n\t\t\t\t{#if conversation.data.unreadCount > 0}\n\t\t\t\t\t<Badge'],
+    ['\t\t\t\t{:else if previewText !== null}\n\t\t\t\t\t{previewText}', '\t\t\t\t{:else if previewText !== null}\n\t\t\t\t\t{#if peachState === "seen" || peachState === "sent"}<span class="text-muted-foreground" translate="yes">You: </span>{/if}{previewText}']);
 
   edit(chat + "[conversationId]/conversation-nav-bar/ConversationNavBarProfile.svelte",
     ['\timport type { ConversationProfile }', '\timport { getConversations } from "#lib/chat/conversations-context.svelte.ts";\n\timport PeachDecoyAvatar from "#lib/components/peach/PeachDecoyAvatar.svelte";\n\timport { contacts, decoys, grindrKey, type Contact } from "#lib/peach-contacts.svelte.ts";\n\timport { formatDistance } from "#lib/util/units.ts";\n\timport { preferencesSnapshot } from "#lib/app-data/preferences.svelte.ts";\n\timport { profileMediaUrl } from "#lib/util/media.ts";\n\timport type { ConversationProfile }'],
@@ -127,7 +144,7 @@ export function installMixedInbox(root, replaceOnce, settingsDir) {
     ['\timport UserAvatar from', '\timport { decoys } from "#lib/peach-contacts.svelte.ts";\n\timport UserAvatar from']);
 
   edit(chat + "ConversationsList.svelte",
-    ['\timport LazyConversation from "./LazyConversation.svelte";', '\timport { decoys, grindrKey, sniffiesInbox, sniffiesKey } from "#lib/peach-contacts.svelte.ts";\n\timport { mergeInbox } from "#lib/peach-sniffies-rows.ts";\n\timport SniffiesConversation from "./SniffiesConversation.svelte";\n\timport LazyConversation from "./LazyConversation.svelte";'],
+    ['\timport LazyConversation from "./LazyConversation.svelte";', '\timport { decoys, grindrKey, replyChecks, sniffiesInbox, sniffiesKey } from "#lib/peach-contacts.svelte.ts";\n\timport { mergeInbox } from "#lib/peach-sniffies-rows.ts";\n\timport SniffiesConversation from "./SniffiesConversation.svelte";\n\timport LazyConversation from "./LazyConversation.svelte";'],
     ["\t// Play goes through this list while the filter is on.", `\t// Filters only Grindr can answer leave the Sniffies chats out.
 	const sniffiesRows = $derived.by(() => {
 		if (sniffiesInbox.rows.length === 0) return [];
@@ -155,6 +172,7 @@ export function installMixedInbox(root, replaceOnce, settingsDir) {
 		]);
 	});
 	// Play goes through this list while the filter is on.`],
+    ["changed: (next) => { replyScan = next; },", "changed: (next) => { replyScan = next; replyChecks.results = next.results; },"],
     ["onrefresh={() => void conversations.refresh()}", "onrefresh={() => { void conversations.refresh(); void sniffiesInbox.load({ now: true }); }}"],
     ["\t\t\t\t\t\t{#each visibleEntries as conversation, i (conversation.data.conversationId)}\n", `\t\t\t\t\t\t{#each inboxItems as item (item.key)}
 							{#if item.app === "S"}

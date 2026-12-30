@@ -68,3 +68,22 @@ test("a bare row is filled from his profile lookup, never over what the chat lis
   const filled = withBasics({ ...row, position: "top" }, looked);
   assert.equal(filled.age, 41); assert.equal(filled.position, "top"); assert.equal(filled.name, "Jay");
 });
+test("row states: unread, your turn, seen and sent, and nothing when it isn't known", async () => {
+  const fs = await import("node:fs"); const os = await import("node:os"); const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "peach-row-"));
+  for (const [from, name] of [[".", "peach-row-state.ts"], ["../needs-reply", "peach-needs-reply.ts"]])
+    fs.copyFileSync(new URL(`${from}/${name}`, import.meta.url), path.join(dir, name));
+  const { grindrState, sniffiesState } = await import(path.join(dir, "peach-row-state.ts"));
+  assert.equal(sniffiesState({ unread: 2, mine: false }), "unread");
+  assert.equal(sniffiesState({ unread: 0, mine: false }), "turn");
+  assert.equal(sniffiesState({ unread: 0, mine: true }), "sent");
+  const base = { id: "c", unread: 0, activity: 100, participants: [7], ourProfileId: 1 };
+  const msg = (senderId, timestamp) => ({ conversationId: "c", senderId, timestamp, type: "Text" });
+  assert.equal(grindrState({ ...base, unread: 1 }), "unread");
+  assert.equal(grindrState(base), null);
+  assert.equal(grindrState({ ...base, checked: { activity: 100, direction: "incoming" } }), "turn");
+  assert.equal(grindrState({ ...base, checked: { activity: 90, direction: "incoming" } }), null);
+  assert.equal(grindrState({ ...base, cached: { messages: [msg(1, 100)], lastReadTimestamp: null } }), "sent");
+  assert.equal(grindrState({ ...base, cached: { messages: [msg(7, 50), msg(1, 100)], lastReadTimestamp: 100 } }), "seen");
+  assert.equal(grindrState({ ...base, cached: { messages: [msg(1, 80)], lastReadTimestamp: 80 } }), null);
+});
