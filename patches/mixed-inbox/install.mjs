@@ -27,6 +27,8 @@ export function installMixedInbox(root, replaceOnce, settingsDir) {
             #[cfg(target_os = "ios")]
             peach_alerts::peach_sniffies_shared,
             #[cfg(target_os = "ios")]
+            peach_alerts::peach_sniffies_profile,
+            #[cfg(target_os = "ios")]
             peach_alerts::peach_plain_alerts,`]);
 
   edit("src/routes/(protected)/+layout.svelte",

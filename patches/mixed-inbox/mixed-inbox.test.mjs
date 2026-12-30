@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeInbox, sharedPhotos, sniffiesRows } from "./peach-sniffies-rows.ts";
+import { isBare, mergeInbox, profileBasics, profilePhotoUrls, sharedPhotos, sniffiesRows, withBasics } from "./peach-sniffies-rows.ts";
 import { initials, pickDecoy } from "./peach-decoy-names.ts";
 const id = (n) => String(n).padStart(24, "a");
 const me = id(1);
@@ -43,4 +43,28 @@ test("decoy names never repeat", () => {
   const taken = new Set();
   for (let i = 0; i < 1100; i++) { const name = pickDecoy("g:" + i, taken); assert.ok(!taken.has(name)); taken.add(name); }
   assert.equal(pickDecoy("s:abc", new Set()), pickDecoy("s:abc", new Set())); assert.equal(initials("Paul Storage Unit"), "PS");
+});
+test("people keyed by id without their own _id still give the row his age, position and photos", () => {
+  const keyed = (n) => { const { _id, ...rest } = him(n); return rest; };
+  const rows = sniffiesRows(answer([chat(2, 5), chat(3, 1)], { [id(2)]: keyed(2), [id(3)]: keyed(3) }));
+  assert.equal(rows[0].age, 34); assert.equal(rows[0].position, "vers top");
+  assert.equal(rows[0].photos[0], `https://profile.sniffiesassets.com/${id(2)}/a.jpg`);
+});
+test("photo paths with his id or his whole address work, a safe photo goes first, others' are refused", () => {
+  const urls = profilePhotoUrls(id(2), [
+    { path: "n.jpg", isPrimary: true, classification: "NSFW" },
+    { path: `${id(2)}/s.jpg`, classification: "SFW" },
+    { path: `https://profile.sniffiesassets.com/${id(2)}/w.jpg` },
+    { path: `https://profile.sniffiesassets.com/${id(3)}/x.jpg` }, { path: "../x" },
+  ]);
+  assert.deepEqual(urls, ["s.jpg", "w.jpg", "n.jpg"].map((f) => `https://profile.sniffiesassets.com/${id(2)}/${f}`));
+});
+test("a bare row is filled from his profile lookup, never over what the chat list sent", () => {
+  const [row] = sniffiesRows(answer([chat(2, 5), chat(3, 1)], [him(3)]));
+  assert.ok(isBare(row)); assert.equal(row.name, null);
+  const looked = profileBasics(id(2), { data: { _id: id(2), displayName: " Jay ", profile: { images: [{ path: "p.jpg" }], extended: { stats: { age: "41" }, health: { hiv: "x" } } } } });
+  assert.deepEqual(looked, { age: 41, position: null, name: "Jay", photos: [`https://profile.sniffiesassets.com/${id(2)}/p.jpg`] });
+  assert.equal(profileBasics(id(2), { data: { _id: id(3), profile: {} } }), null);
+  const filled = withBasics({ ...row, position: "top" }, looked);
+  assert.equal(filled.age, 41); assert.equal(filled.position, "top"); assert.equal(filled.name, "Jay");
 });

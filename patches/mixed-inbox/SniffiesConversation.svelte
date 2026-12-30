@@ -10,6 +10,7 @@
 	import { formatDistance } from "#lib/util/units.ts";
 	import type { SniffiesRow } from "#lib/peach-sniffies-rows.ts";
 	import PeachDecoyAvatar from "#lib/components/peach/PeachDecoyAvatar.svelte";
+	import { SvelteSet } from "svelte/reactivity";
 
 	let { row, dimmed = false }: { row: SniffiesRow; dimmed?: boolean } = $props();
 
@@ -22,7 +23,10 @@
 		photo: row.photos[0] ?? null, photos: row.photos.map((url) => ({ thumb: url, full: url })),
 		lastPic: row.lastPic, info: facts.join(" · "), last,
 	});
-	const title = $derived(decoys.on ? decoys.name(key) : [row.age, row.position].filter((fact) => fact !== null).join(" · ") || "Sniffies chat");
+	const title = $derived(decoys.on ? decoys.name(key) : [row.age, row.position].filter((fact) => fact !== null).join(" · ") || row.name || "Sniffies chat");
+	// A photo that won't load gives way to his next one, then to the silhouette, never a broken box.
+	const broken = new SvelteSet<string>();
+	const photo = $derived(row.photos.find((url) => !broken.has(url)) ?? null);
 
 	function open(event: MouseEvent) {
 		event.preventDefault();
@@ -37,8 +41,10 @@
 {#snippet face()}
 	{#if decoys.on}
 		<PeachDecoyAvatar {who} />
-	{:else if row.photos[0] && !matureContentCovered()}
-		<img src={row.photos[0]} alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer" class="size-full rounded-xl object-cover" />
+	{:else if photo && !matureContentCovered()}
+		{#key photo}
+			<img src={photo} alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer" class="size-full rounded-xl object-cover" onerror={() => broken.add(photo ?? "")} />
+		{/key}
 	{:else}
 		<div class="flex size-full items-center justify-center rounded-xl bg-neutral-700"><UserSilhouette class="size-1/2" /></div>
 	{/if}

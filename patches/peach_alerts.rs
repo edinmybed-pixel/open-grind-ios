@@ -837,6 +837,34 @@ pub async fn peach_sniffies_inbox(app: AppHandle) -> Result<String, String> {
 	get(&app, "/api/v2/post-authentication/chat-data").await
 }
 
+/// One man's profile, for an inbox row Sniffies' chat list sent without his details.
+#[tauri::command]
+pub async fn peach_sniffies_profile(
+	app: AppHandle,
+	profile: String,
+) -> Result<String, String> {
+	if !is_profile(&profile) {
+		return Err("Not a Sniffies profile".into());
+	}
+	if read().host.is_empty() {
+		return Err("login".into());
+	}
+	// Peach's own capture (2026-11-04): only this host answers /api/user/full, the others say 403.
+	let cookies = cookies_for(&app, DEFAULT_HOST).await.ok_or("login")?;
+	let (sender, receiver) = oneshot::channel();
+	let url = format!("https://{DEFAULT_HOST}/api/user/full");
+	let body = json!({ "userId": profile }).to_string();
+	on_main_thread(&app, TAG, move |_| {
+		fetch(&url, &cookies, Some(("POST", &body)), sender);
+	});
+	match receiver.await {
+		Ok(Ok(answer)) => Ok(answer),
+		Ok(Err(401 | 403)) => Err("login".into()),
+		Ok(Err(status)) => Err(format!("Sniffies answered {status}")),
+		Err(_) => Err("Couldn't reach Sniffies".into()),
+	}
+}
+
 /// One page of the pics one man sent.
 #[tauri::command]
 pub async fn peach_sniffies_shared(
