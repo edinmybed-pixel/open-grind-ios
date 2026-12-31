@@ -1,6 +1,7 @@
 // Peach Play for the Grindr inbox: goes through guys with unread messages one at a
 // time with a reply already written. Nothing here sends: Ed presses send himself.
 import { toast } from "svelte-sonner";
+import { wrongTimeGreeting } from "#lib/peach-draft-context.ts";
 
 import { goto } from "$app/navigation";
 import { getConversationMessages } from "#lib/api/messaging/messages.ts";
@@ -148,7 +149,7 @@ class PeachPlay {
 		const newest = newestTurn(thread.messages)?.messageId;
 		await this.#writing.get(id);
 		const ready = this.#ready.get(id);
-		if (ready && ready.messageId === newest) return ready.reply;
+		if (ready && ready.messageId === newest && (!ready.reply || !wrongTimeGreeting(ready.reply))) return ready.reply;
 		return (await this.#write(thread))?.reply ?? null;
 	}
 
@@ -178,7 +179,7 @@ class PeachPlay {
 		const work = (async () => {
 			const { config } = await loadPeachSettings();
 			if (!config) throw new Error("Connect Peach in Settings first.");
-			const reply = await requestReply(thread as ConversationState, "normal", controller.signal, config);
+			const reply = await requestReply(thread as ConversationState, "normal", controller.signal, config, true);
 			const ready = { messageId, reply };
 			this.#ready.set(id, ready);
 			return ready;
