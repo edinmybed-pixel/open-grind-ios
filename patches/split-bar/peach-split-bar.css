@@ -1,4 +1,17 @@
-/* Shared by the app toolbar and the isolated Sniffies page. */
+/* Shared by the app toolbar, its safe area, and the isolated Sniffies page. */
+:root {
+  --peach-bar-surface: #0b0d12;
+  --peach-bar-border: rgb(255 255 255 / 0.08);
+  --peach-tab-inactive: #8e95a5;
+}
+:root[data-peach-skin="dark-stealth"] {
+  --peach-bar-surface: #000;
+}
+:root:is([data-peach-skin="stealth-imessage"], [data-peach-skin="light-stealth"]) {
+  --peach-bar-surface: #fff;
+  --peach-bar-border: rgb(15 23 42 / 0.08);
+  --peach-tab-inactive: #64748b;
+}
 .peach-split-bar {
   box-sizing: border-box;
   display: grid;
@@ -10,9 +23,9 @@
   width: 100%;
   /* One dark surface for both apps. Tabs stay neutral and only the open one takes its app's color. */
   --peach-tab-accent: #fbbf24;
-  color: #8e95a5;
-  background: #0b0d12;
-  border-block-start: 1px solid rgb(255 255 255 / 0.08);
+  color: var(--peach-tab-inactive);
+  background: var(--peach-bar-surface);
+  border-block-start: 1px solid var(--peach-bar-border);
   font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   direction: ltr;
 }
@@ -31,7 +44,7 @@
   margin: 0;
   border: 0;
   color: inherit;
-  background: transparent;
+  background: transparent !important;
   text-decoration: none;
   transition: color 160ms ease, background-color 160ms ease;
   font: inherit;
@@ -40,17 +53,16 @@
   touch-action: manipulation;
 }
 
-.peach-split-bar > .peach-split-tab.peach-split-blue {
+.peach-split-bar > .peach-split-tab[data-group="sniffies"] {
   --peach-tab-accent: #38bdf8;
 }
 
-.peach-split-bar > .peach-split-tab.peach-split-divider {
-  border-inline-start: 1px solid rgb(255 255 255 / 0.08);
+.peach-split-bar > .peach-split-tab[data-group="unified"] {
+  --peach-tab-accent: #ffa38e;
 }
 
 .peach-split-bar > .peach-split-tab[aria-current="page"] {
   color: var(--peach-tab-accent);
-  background: color-mix(in srgb, var(--peach-tab-accent) 10%, transparent);
   box-shadow: inset 0 2px var(--peach-tab-accent);
 }
 
@@ -79,5 +91,18 @@
 
 /* The area under the bar (the home indicator's safe area) matches the bar. */
 .peach-split-shell {
-  background: #0b0d12;
+  background: var(--peach-bar-surface);
+}
+
+
+.peach-floating-pill {
+  background: rgb(17 20 28 / 0.92);
+  color: #f8fafc;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  backdrop-filter: blur(16px);
+}
+:root[data-peach-skin="stealth-imessage"] .peach-floating-pill {
+  background: rgb(255 255 255 / 0.94);
+  color: #0f172a;
+  border-color: var(--peach-bar-border);
 }

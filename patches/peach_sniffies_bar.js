@@ -32,14 +32,14 @@
   ];
 
   const bar = document.createElement("nav");
-  bar.className = "peach-split-bar";
+  bar.className = "peach-split-bar peach-bottom-bar";
   bar.setAttribute("aria-label", "Navigation");
   const buttons = new Map(tabs.map(([tab, label, icon]) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "peach-split-tab";
-    if (["chat", "map", "people", "settings"].includes(tab)) button.classList.add("peach-split-blue");
-    if (tab === "chat") button.classList.add("peach-split-divider");
+    button.className = "peach-split-tab peach-tab";
+    button.dataset.group = ["chat", "map", "people"].includes(tab) ? "sniffies" :
+      ["rightNow", "inbox", "settings"].includes(tab) ? "unified" : "grindr";
     button.innerHTML = `${svg(icon)}<span>${label}</span>`;
     button.addEventListener("click", () => {
       if (tab === "chat" || tab === "map" || tab === "people") select(tab);
@@ -58,12 +58,13 @@
     [data-peach-trim] { clip-path: inset(0 0 var(--peach-trim) 0) !important; }
     #lower-nav-zone:has(.peach-split-bar) {
       padding-bottom: env(safe-area-inset-bottom) !important;
-      background: #0b0d12;
+      background: var(--peach-bar-surface) !important;
     }
     #lower-nav-zone .nav.bottom:has(> .peach-split-bar) {
       display: block !important;
       padding: 0 !important;
       border: 0 !important;
+      background: var(--peach-bar-surface) !important;
     }
     #lower-nav-zone .nav.bottom:has(> .peach-split-bar) > :not(.peach-split-bar) {
       display: none !important;
@@ -91,6 +92,7 @@
   `;
 
   let pending = null;
+  let skin = "open-peach";
   let oldPath = "";
   let announced;
   let unread;
@@ -278,6 +280,7 @@
     frame = 0;
     if (!document.head) return;
     if (!sheet.isConnected) document.head.append(sheet);
+    if (document.documentElement.dataset.peachSkin !== skin) document.documentElement.dataset.peachSkin = skin;
     updateHost();
 
     const native = nativeTabs();
@@ -300,6 +303,7 @@
     }
     const current = activeTab(oldPath);
     for (const [tab, button] of buttons) {
+      button.classList.toggle("is-active", tab === current);
       if (tab === current) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
@@ -309,6 +313,7 @@
     clearNavigation();
     clearStrips();
     syncSearch();
+    globalThis.__peachSniffiesBridge?.schedule();
   }
 
   function schedule() {
@@ -317,7 +322,7 @@
 
   function relevant(records) {
     if (oldPath !== location.pathname) return true;
-    const zones = "#lower-nav-zone, app-map-controls, app-global-chat, #tray-container";
+    const zones = "#lower-nav-zone, app-map-controls, app-global-chat, #tray-container, app-chat-list, app-profile";
     return records.some(({ target, addedNodes, removedNodes }) => {
       if (bar.contains(target)) return false;
       if (target instanceof Element && target.closest(zones)) return true;
@@ -329,6 +334,7 @@
   globalThis.__peachSplitBar = {
     select,
     setZoom,
+    setSkin(value) { skin = value; schedule(); },
     setGrindrUnread: (value) => badge("inbox", value, "Unread Grindr messages"),
   };
   const savedZoom = Number(GM_getValue("openpeach_zoom", 1)) || 1;

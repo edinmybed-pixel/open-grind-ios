@@ -15,10 +15,11 @@
   z-index: 1;
   transition: background-color 160ms ease;
 }
-[data-peach-state="unread"] { --peach-state-color: #3b82f6; }
-[data-peach-state="turn"] { --peach-state-color: #f59e0b; }
-[data-peach-state="seen"] { --peach-state-color: rgb(16 185 129 / 0.6); }
-[data-peach-state="sent"] { --peach-state-color: rgb(148 163 184 / 0.4); }
+[data-peach-state="unread_by_me"] { --peach-state-color: #3b82f6; }
+[data-peach-state="your_turn"] { --peach-state-color: #f59e0b; }
+[data-peach-state="sent_seen"] { --peach-state-color: rgb(16 185 129 / 0.6); }
+[data-peach-state="sent_unknown"],
+[data-peach-state="sent_unread"] { --peach-state-color: rgb(148 163 184 / 0.4); }
 
 .peach-row-pill {
   max-width: 100%;
@@ -29,6 +30,33 @@
   line-height: 16px;
   white-space: nowrap;
 }
-.peach-row-pill[data-peach-pill="turn"] { background: rgb(245 158 11 / 0.16); color: #fbbf24; }
-.peach-row-pill[data-peach-pill="seen"] { background: rgb(16 185 129 / 0.14); color: #34d399; }
-.peach-row-pill[data-peach-pill="sent"] { background: rgb(148 163 184 / 0.12); color: #94a3b8; }
+.peach-row-pill[data-peach-pill="your_turn"] { background: rgb(245 158 11 / 0.16); color: #fbbf24; }
+.peach-row-pill[data-peach-pill="sent_seen"] { background: rgb(16 185 129 / 0.14); color: #34d399; }
+.peach-row-pill[data-peach-pill="sent_unknown"],
+.peach-row-pill[data-peach-pill="sent_unread"] { background: rgb(148 163 184 / 0.12); color: #94a3b8; }
+[data-peach-state="unread_by_me"] { background: rgb(37 99 235 / 0.08); }
+[data-peach-state="your_turn"] { background: rgb(245 158 11 / 0.06); }
+[data-peach-state="done"] { opacity: 0.6; }
+[data-peach-state="unread_by_me"] [data-slot="item-description"] { font-weight: 600; }
+[data-peach-state="unread_by_me"] [data-slot="item-actions"] > span:first-child { color: #3b82f6; }
+.peach-row-pill[data-peach-pill="unread_by_me"] { background: #2563eb; color: white; }
+
+.peach-platform-badge {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--background);
+  border-radius: 50%;
+  background: #fbbf24;
+  color: #09090b;
+  font-size: 10px;
+  font-weight: 900;
+  pointer-events: none;
+}
+.peach-platform-badge[data-platform="sniffies"] { background: #38bdf8; }
+.peach-avatar-face[data-online="true"] { box-shadow: 0 0 0 2px #10b981; }
+.peach-avatar-face[data-right-now="true"] { box-shadow: 0 0 0 2px #f59e0b; }

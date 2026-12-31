@@ -24,12 +24,13 @@ export function patchList(source) {
 	let replyScan = $state.raw<ReplyScanState>(emptyReplyScan());
 	const replyIndex = new NeedsReplyIndex({
 		cached: (id) => conversations.getCachedConversation(id)?.messages,
-		read: async (id) => (await getConversationMessages({ conversationId: id })).messages,
+		read: (id) => getConversationMessages({ conversationId: id }),
 		changed: (next) => { replyScan = next; },
 	});
 	onDestroy(() => replyIndex.dispose());
 	$effect(() => {
-		replyIndex.update(needsReply, conversations.ourProfileId, conversations.entries.map(({ data }) => ({
+		// Resolve recent rows sequentially. Needs Reply can also check older loaded pages.
+		replyIndex.update(!covered || needsReply, conversations.ourProfileId, (needsReply ? conversations.entries : conversations.entries.slice(0, 30)).map(({ data }) => ({
 			id: data.conversationId,
 			activity: data.lastActivityTimestamp,
 			participants: data.participants.map((participant) => participant.profileId),

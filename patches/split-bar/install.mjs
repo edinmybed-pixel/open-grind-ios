@@ -63,12 +63,12 @@ export function installSplitBar(root, replaceOnce, settingsPage) {
   patch(`class={[
 				tabsListVariants({ variant: "default" }),
 				"links min-w-0 [&>a>svg]:size-5!",
-			]}`, `class={split ? "peach-split-bar" : [
+			]}`, `class={split ? "peach-split-bar peach-bottom-bar" : [
         tabsListVariants({ variant: "default" }),
         "links min-w-0 [&>a>svg]:size-5!",
       ]}`);
   for (const href of ["/", "/right-now", "/interest", "/chat"]) {
-    patch(`href="${href}"\n`, `href="${href}"\n        class:peach-split-tab={split}\n`);
+    patch(`href="${href}"\n`, `href="${href}"\n        class:peach-split-tab={split}\n        class:peach-tab={split}\n        data-group={split ? "${["/right-now", "/chat"].includes(href) ? "unified" : "grindr"}" : undefined}\n`);
   }
   patch('{@render label(t("shell.navBar.tabs.browse"))}', '{@render label("Grindr")}');
   patch('<ChatCircleIcon weight="fill" />', '{#if split}<TrayIcon weight="fill" />{:else}<ChatCircleIcon weight="fill" />{/if}');
@@ -80,7 +80,7 @@ export function installSplitBar(root, replaceOnce, settingsPage) {
     `
       {#if split}
         {#each sniffiesTabs as { key, label: name, Icon } (key)}
-          <button type="button" class="peach-split-tab peach-split-blue" class:peach-split-divider={key === "chat"} data-peach-sniffies-tab={key}
+          <button type="button" class="peach-split-tab peach-tab" data-group="sniffies" data-peach-sniffies-tab={key}
             data-slot={key === "map" ? "peach-sniffies-tab" : undefined}
             onclick={() => void openSniffies(key)} {@attach tabs.item(key)}>
             <Icon weight="fill" />
@@ -90,7 +90,7 @@ export function installSplitBar(root, replaceOnce, settingsPage) {
             {/if}
           </button>
         {/each}
-        <a href="/settings" class="peach-split-tab peach-split-blue" aria-label="Settings"
+        <a href="/settings" class="peach-split-tab peach-tab" data-group="unified" aria-label="Settings"
           aria-current={page.url.pathname.startsWith("/settings") ? "page" : undefined}
           onclick={tabNavigation({ href: "/settings" })} {@attach tabs.item("me")}>
           {#await myProfilePhotos}

@@ -16,6 +16,7 @@ import {
 	type SniffiesBasics,
 	type SniffiesRow,
 } from "#lib/peach-sniffies-rows.ts";
+import { PROFILE_TTL_MS, sniffiesSnapshot } from "#lib/peach-sniffies-snapshot.svelte.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
 import { profileMediaUrl, proxyMediaUrl } from "#lib/util/media.ts";
 
@@ -25,8 +26,6 @@ const FRESH_MS = 60_000;
 const AGAIN_MS = 3_000;
 const MOST_PAGES = 5;
 const KNOWN_KEY = "peach_sniffies_known_v1";
-/** Same three hours Peach keeps a distance. */
-const KNOWN_MS = 3 * 60 * 60 * 1000;
 /** Profile lookups per inbox load, one at a time, so Sniffies isn't asked for everyone at once. */
 const MOST_LOOKUPS = 12;
 
@@ -172,14 +171,49 @@ function knownProfiles(): Map<string, Known> {
 	const now = Date.now();
 	return new Map(
 		Object.entries(stored<Record<string, Known>>(KNOWN_KEY, {})).filter(
-			([, known]) => typeof known?.at === "number" && now - known.at < KNOWN_MS && Array.isArray(known.photos),
+			([, known]) => typeof known?.at === "number" && now - known.at < PROFILE_TTL_MS && Array.isArray(known.photos),
 		),
 	);
 }
 
 class SniffiesInbox {
-	rows = $state.raw<SniffiesRow[]>([]);
-	#known = knownProfiles();
+	#rows = $state.raw<SniffiesRow[]>([]);
+	#opened = new SvelteMap<string, number>();
+
+	get rows(): SniffiesRow[] {
+		if (this.status === "login") return [];
+		const dom = new Map(sniffiesSnapshot.chats.map((row) => [row.profileId, row]));
+		const rows = this.#rows.map((row) => ({
+			...row, ...(dom.has(row.profileId) ? { dom: dom.get(row.profileId)! } : {}),
+		}));
+		const known = new Set(rows.map((row) => row.profileId));
+		for (const [profileId, chat] of dom) {
+			if (known.has(profileId)) continue;
+			rows.push({
+				profileId, conversationId: profileId, at: chat.timestampMs, pinned: false, lastPic: null,
+				miles: null, photos: [], age: null, position: null, name: null, words: chat.previewText,
+				mine: chat.lastSenderIsMe, unread: chat.unreadByMe ? Math.max(1, chat.unreadCount) : 0, dom: chat,
+			});
+		}
+		return rows.map((row) => {
+			const profile = sniffiesSnapshot.profiles.get(row.profileId);
+			const fresh = profile && Date.now() - profile.cachedAt < PROFILE_TTL_MS ? profile : undefined;
+			const fromApi = this.#known.get(row.profileId);
+			const basic = withBasics(row, fromApi && Date.now() - fromApi.at < PROFILE_TTL_MS ? fromApi : undefined);
+			const avatar = row.dom?.avatarUrl ?? fresh?.avatarUrl;
+			const unread = this.#opened.get(row.profileId) === row.at ? 0 : row.unread;
+			return {
+				...basic, unread,
+				age: Number(fresh?.age) || basic.age,
+				position: fresh?.position ?? basic.position,
+				name: fresh?.displayName ?? basic.name,
+				mine: row.mine ?? row.dom?.lastSenderIsMe ?? null,
+				photos: avatar ? [...new Set([avatar, ...basic.photos])] : basic.photos,
+				...(fresh ? { profile: fresh } : {}),
+			};
+		});
+	}
+	#known = new SvelteMap(knownProfiles());
 	/** Asked this session and Sniffies didn't answer, so not again until the app restarts. */
 	#tried = new Set<string>();
 	#looking = false;
@@ -200,17 +234,14 @@ class SniffiesInbox {
 	}
 	async #read(): Promise<void> {
 		try {
-			this.rows = this.#fill(sniffiesRows(JSON.parse(await invoke<string>("peach_sniffies_inbox"))));
+			this.#rows = sniffiesRows(JSON.parse(await invoke<string>("peach_sniffies_inbox")));
 			this.status = "ok";
 			void this.#lookUp();
 		} catch (error) {
 			this.status = String(error) === "login" ? "login" : "failed";
-			if (this.status === "login") this.rows = [];
+			if (this.status === "login") this.#rows = [];
 			else console.error(error);
 		}
-	}
-	#fill(rows: SniffiesRow[]): SniffiesRow[] {
-		return rows.map((row) => withBasics(row, this.#known.get(row.profileId)));
 	}
 	/** Rows still bare get his profile, a few per load, kept for three hours. */
 	async #lookUp(): Promise<void> {
@@ -237,7 +268,6 @@ class SniffiesInbox {
 				// Even an empty answer is kept, so a guy with nothing on his profile isn't asked for again.
 				this.#known.set(profile, { age: null, position: null, name: null, photos: [], ...basics, at: Date.now() });
 				store(KNOWN_KEY, Object.fromEntries(this.#known));
-				this.rows = this.#fill(this.rows);
 			}
 		} finally {
 			this.#looking = false;
@@ -245,7 +275,8 @@ class SniffiesInbox {
 	}
 	/** He opened it, so the dot goes now instead of on the next load. */
 	opened(conversationId: string): void {
-		this.rows = this.rows.map((row) => (row.conversationId === conversationId ? { ...row, unread: 0 } : row));
+		const row = this.rows.find((one) => one.conversationId === conversationId);
+		if (row) this.#opened.set(row.profileId, row.at);
 	}
 	/** Loads when he looks at the inbox, comes back to the app or Sniffies has something new. No timer. */
 	follow(): () => void {

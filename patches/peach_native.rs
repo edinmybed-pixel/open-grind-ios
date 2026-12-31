@@ -72,6 +72,7 @@ const WEB_APP: &str = r#"(function () {
 })();"#;
 
 const BAR: &str = include_str!("peach_sniffies_bar.js");
+const INBOX_BRIDGE: &str = include_str!("peach_sniffies_bridge.js");
 const BAR_CSS: &str = include_str!("peach-split-bar.css");
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -94,6 +95,8 @@ impl SniffiesTab {
 
 thread_local! {
 	static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+	static SNIFFIES_SNAPSHOT: RefCell<Map<String, Value>> = RefCell::new(Map::new());
+	static SKIN: Cell<&'static str> = const { Cell::new("open-peach") };
 	static GRINDR_UNREAD: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -262,7 +265,16 @@ impl PeachSniffies {
 			"ready" => {
 				self.ivars().document_ready.set(true);
 				self.update_grindr_unread(GRINDR_UNREAD.get());
+				self.update_skin();
 				self.flush_tab();
+			}
+			"inboxSnapshot" => {
+				if let Some(snapshot) = value.as_str().filter(|value| value.len() <= 1_048_576) {
+					if let Ok(fields) = serde_json::from_str::<Map<String, Value>>(snapshot) {
+						SNIFFIES_SNAPSHOT.with_borrow_mut(|previous| previous.extend(fields));
+					}
+					let _ = self.ivars().app.emit("peach-sniffies-snapshot", ());
+				}
 			}
 			"unread" => {
 				if let Some(unread) = value.as_bool() {
@@ -312,6 +324,10 @@ impl PeachSniffies {
 		}
 	}
 
+	fn update_skin(&self) {
+		self.evaluate_bar(&format!("globalThis.__peachSplitBar?.setSkin('{}')", SKIN.get()));
+	}
+
 	fn update_grindr_unread(&self, unread: bool) {
 		self.evaluate_bar(&format!("globalThis.__peachSplitBar?.setGrindrUnread({unread})"));
 	}
@@ -356,6 +372,7 @@ impl PeachSniffies {
 			user_script(&BRIDGE.replace("__STORE__", &store), &page.world);
 		let extras = [
 			user_script(WEB_APP, &page.site_world),
+			user_script(INBOX_BRIDGE, &page.world),
 			user_script(
 				&BAR.replace("__SPLIT_BAR_CSS__", &Value::String(BAR_CSS.to_owned()).to_string()),
 				&page.world,
@@ -974,8 +991,16 @@ pub async fn peach_sniffies_open(
 
 /// The app is locked to dark in Info.plist, which also forces a dark keyboard and status bar.
 #[tauri::command]
-pub fn peach_light_interface(window: WebviewWindow, light: bool) {
+pub fn peach_light_interface(window: WebviewWindow, light: bool, skin: Option<String>) {
 	with_webview(&window, TAG, move |_mtm, webview| {
+		SKIN.set(match skin.as_deref() {
+			Some("dark-stealth") => "dark-stealth",
+			_ if light => "stealth-imessage",
+			_ => "open-peach",
+		});
+		if let Some(page) = active_page() {
+			page.update_skin();
+		}
 		if let Some(window) = webview.window() {
 			window.setOverrideUserInterfaceStyle(if light {
 				UIUserInterfaceStyle::Light
@@ -984,6 +1009,16 @@ pub fn peach_light_interface(window: WebviewWindow, light: bool) {
 			});
 		}
 	});
+}
+
+#[tauri::command]
+pub async fn peach_sniffies_snapshot(window: WebviewWindow) -> Result<String, String> {
+	let (sender, receiver) = oneshot::channel();
+	with_webview(&window, TAG, move |_, _| {
+		let snapshot = SNIFFIES_SNAPSHOT.with_borrow(|value| serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned()));
+		let _ = sender.send(snapshot);
+	});
+	receiver.await.map_err(|error| error.to_string())
 }
 
 /// Opens one man's chat on the Sniffies screen, for a tapped alert.

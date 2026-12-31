@@ -2,7 +2,7 @@
 export type ReplyRow = { id: string; activity: number; participants: readonly number[] };
 export type ReplyMessage = { conversationId: string; senderId: number; timestamp: number; type: string; unsent?: boolean };
 export type Direction = "incoming" | "outgoing" | "unknown";
-export type ReplyResult = { activity: number; direction: Direction };
+export type ReplyResult = { activity: number; direction: Direction; lastReadTimestamp?: number | null };
 export type ReplyScanState = { results: ReadonlyMap<string, ReplyResult>; pending: number; unknown: number; blocked: boolean };
 export const emptyReplyScan = (): ReplyScanState => ({ results: new Map(), pending: 0, unknown: 0, blocked: false });
 
@@ -23,7 +23,7 @@ export function latestDirection(row: ReplyRow, ourProfileId: number, messages: r
 
 type Sources = {
   cached: (id: string) => readonly ReplyMessage[] | undefined;
-  read: (id: string) => Promise<readonly ReplyMessage[]>;
+  read: (id: string) => Promise<readonly ReplyMessage[] | { messages: readonly ReplyMessage[]; lastReadTimestamp: number | null }>;
   changed: (state: ReplyScanState) => void;
 };
 function sameRow(a: ReplyRow | undefined, b: ReplyRow): boolean {
@@ -90,15 +90,24 @@ export class NeedsReplyIndex {
         const generation = this.#generation;
         const account = this.#account;
         let direction: Direction = "unknown";
+        let lastReadTimestamp: number | null | undefined;
         try {
           direction = latestDirection(row, account, this.#sources.cached(row.id) ?? []);
-          if (direction === "unknown") direction = latestDirection(row, account, await this.#sources.read(row.id));
+          if (direction === "unknown") {
+            const result = await this.#sources.read(row.id);
+            if ("messages" in result) {
+              direction = latestDirection(row, account, result.messages);
+              lastReadTimestamp = result.lastReadTimestamp;
+            } else {
+              direction = latestDirection(row, account, result);
+            }
+          }
           consecutiveFailures = 0;
         } catch {
           consecutiveFailures++;
         }
         if (!this.#enabled || generation !== this.#generation || !sameRow(this.#wanted.get(row.id), row)) continue;
-        this.#results.set(row.id, { activity: row.activity, direction });
+        this.#results.set(row.id, { activity: row.activity, direction, ...(lastReadTimestamp !== undefined ? { lastReadTimestamp } : {}) });
         // Fail closed after repeated network failures instead of hammering the service.
         if (consecutiveFailures >= 3) {
           this.#blocked = true;

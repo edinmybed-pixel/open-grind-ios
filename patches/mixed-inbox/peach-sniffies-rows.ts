@@ -1,3 +1,6 @@
+import type { DomChat } from "./peach-sniffies-snapshot.svelte.ts";
+import type { SniffiesProfileCacheEntry } from "./peach-unified-inbox.ts";
+
 // Sniffies' chat list as inbox rows. Pure, so it can be tested without a phone.
 export type SniffiesRow = {
 	profileId: string;
@@ -5,7 +8,9 @@ export type SniffiesRow = {
 	at: number;
 	unread: number;
 	/** The last message is his own to answer, or one we sent. */
-	mine: boolean;
+	mine: boolean | null;
+	dom?: DomChat;
+	profile?: SniffiesProfileCacheEntry;
 	words: string;
 	pinned: boolean;
 	age: number | null;
@@ -186,7 +191,8 @@ export function sniffiesRows(answer: unknown): SniffiesRow[] {
 		const him = people.get(profileId);
 		const miles = at(him, "distance");
 		const unread = Number(at(conversation, "unreadCount"));
-		const mine = idOf(at(last, "author")) === us;
+		const author = idOf(at(last, "author"));
+		const mine = author ? author === us : null;
 		// Pics that vanish are left alone.
 		const vanishes = Boolean(at(last, "embed", "expireAt") ?? at(last, "expireAt"));
 		const pic = at(last, "file") ?? list(at(last, "files"))[0];
